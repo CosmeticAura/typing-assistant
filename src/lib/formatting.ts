@@ -1,0 +1,198 @@
+/**
+ * Formatting lives in the popup text as plain markers: **bold**, *italic*,
+ * __underline__. The typer strips them and presses the editor's shortcut
+ * (Cmd/Ctrl+B, I, U) at the right spots instead.
+ *
+ * The parser is free of DOM APIs so it can be unit tested. htmlToMarked needs
+ * DOMParser and only runs in the popup.
+ */
+
+export type FormatKind = "bold" | "italic" | "underline";
+
+export const MARKERS: Record<FormatKind, string> = {
+  bold: "**",
+  italic: "*",
+  underline: "__"
+};
+
+const KINDS: FormatKind[] = ["bold", "italic", "underline"];
+
+export interface ParsedFormatting {
+  /** The text that actually gets typed. */
+  plain: string;
+  /** toggles.get(i) are pressed before plain[i]; toggles.get(plain.length) after the last character. */
+  toggles: Map<number, FormatKind[]>;
+}
+
+/** shiftPastSpace: move toggles before whitespace (needed by the Docs typer). The editor display turns it off. */
+export function parseFormatting(source: string, shiftPastSpace = true): ParsedFormatting {
+  let plain = "";
+  const on: Record<FormatKind, boolean> = { bold: false, italic: false, underline: false };
+  const toggles = new Map<number, FormatKind[]>();
+
+  const toggle = (kind: FormatKind) => {
+    on[kind] = !on[kind];
+    // Docs pastes a lone space together with the next character, so a toggle must
+    // never sit right after whitespace. Press it before the whitespace run instead.
+    let at = plain.length;
+    while (shiftPastSpace && at > 0 && /\s/.test(plain[at - 1])) at -= 1;
+    toggles.set(at, [...(toggles.get(at) ?? []), kind]);
+  };
+
+  for (let i = 0; i < source.length; ) {
+    if (source.startsWith("**", i)) {
+      toggle("bold");
+      i += 2;
+    } else if (source.startsWith("__", i)) {
+      toggle("underline");
+      i += 2;
+    } else if (source[i] === "*" && isItalicMarker(source, i, on.italic)) {
+      toggle("italic");
+      i += 1;
+    } else {
+      plain += source[i];
+      i += 1;
+    }
+  }
+
+  // An unclosed marker still gets switched off, so the editor is not left bold.
+  for (const kind of KINDS) if (on[kind]) toggle(kind);
+
+  return { plain, toggles };
+}
+
+/** A single * is italic only when it hugs a word, so "5 * 3" and "* item" stay literal. */
+function isItalicMarker(source: string, i: number, open: boolean) {
+  if (open) return i > 0 && /\S/.test(source[i - 1]);
+  return /\S/.test(source[i + 1] ?? "") && /\S\*/.test(source.slice(i + 1));
+}
+
+/**
+ * Turns pasted HTML (Google Docs, Word, web pages, AI chats) into marked text.
+ * Returns null when the paste has no bold, italic or underline, so the plain paste can go through.
+ */
+export function htmlToMarked(html: string): string | null {
+  const { text, found } = domToMarked(new DOMParser().parseFromString(html, "text/html").body, false);
+  return found ? text.replace(/\n{3,}/g, "\n\n").trim() : null;
+}
+
+/** The popup's page editor holds real formatting; this reads it back as marked text, keeping spaces and tabs. */
+export function editorToMarked(root: HTMLElement): string {
+  return domToMarked(root, true).text.replace(/\n+$/, "");
+}
+
+/**
+ * Walks the children of root. keepSpace=false collapses whitespace like a web page does (pastes);
+ * keepSpace=true keeps it as typed (the page editor uses white-space: pre-wrap).
+ */
+function domToMarked(root: Node, keepSpace: boolean): { text: string; found: boolean } {
+  let out = "";
+  let found = false;
+  const state: Record<FormatKind, boolean> = { bold: false, italic: false, underline: false };
+
+  const setState = (want: Record<FormatKind, boolean>) => {
+    // Close in reverse so markers nest cleanly, then open what is newly on.
+    for (const kind of [...KINDS].reverse()) {
+      if (state[kind] && !want[kind]) {
+        out += MARKERS[kind];
+        state[kind] = false;
+      }
+    }
+    for (const kind of KINDS) {
+      if (!state[kind] && want[kind]) {
+        out += MARKERS[kind];
+        state[kind] = true;
+        found = true;
+      }
+    }
+  };
+
+  const emit = (text: string, want: Record<FormatKind, boolean>) => {
+    if (!text) return;
+    setState(want);
+    out += text;
+  };
+
+  const closeAll = () => setState({ bold: false, italic: false, underline: false });
+
+  const walk = (node: Node, inherited: Record<FormatKind, boolean>, listDepth: number) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const raw = node.textContent ?? "";
+      emit(keepSpace ? raw.replace(/\u00a0/g, " ") : raw.replace(/\s+/g, " "), inherited);
+      return;
+    }
+    if (!(node instanceof HTMLElement)) return;
+
+    const tag = node.tagName;
+    if (tag === "BR") {
+      closeAll();
+      out += "\n";
+      return;
+    }
+    if (tag === "STYLE" || tag === "SCRIPT") return;
+
+    const style = node.style;
+    const weight = style.fontWeight;
+    const want = { ...inherited };
+    if (tag === "B" || tag === "STRONG" || /^h[1-6]$/i.test(tag)) want.bold = true;
+    // Docs wraps every paste in <b style="font-weight:normal">, so an explicit weight wins.
+    if (weight) want.bold = weight === "bold" || Number(weight) >= 600;
+    if (tag === "I" || tag === "EM") want.italic = true;
+    if (style.fontStyle) want.italic = style.fontStyle === "italic";
+    if (tag === "U") want.underline = true;
+    if (style.textDecoration || style.textDecorationLine) {
+      want.underline = /underline/.test(style.textDecoration + style.textDecorationLine);
+    }
+
+    const block = /^(P|DIV|H[1-6]|LI|UL|OL|TR|BLOCKQUOTE)$/.test(tag);
+    if (tag === "LI") {
+      startLine();
+      const ordered = node.parentElement?.tagName === "OL";
+      const n = Array.from(node.parentElement?.children ?? []).indexOf(node) + 1;
+      // Docs turns "1. " and "- " at the start of a line into a real list as it is typed.
+      out += "  ".repeat(Math.max(0, listDepth - 1)) + (ordered ? `${n}. ` : "- ");
+    } else if (block) {
+      startLine();
+    }
+
+    const depth = tag === "UL" || tag === "OL" ? listDepth + 1 : listDepth;
+    node.childNodes.forEach((child) => walk(child, want, depth));
+
+    if (block) {
+      closeAll();
+      if (tag !== "UL" && tag !== "OL") startLine();
+    }
+  };
+
+  const startLine = () => {
+    closeAll();
+    if (!keepSpace) out = out.replace(/[ \t]+$/, "");
+    if (out && !out.endsWith("\n")) out += "\n";
+  };
+
+  root.childNodes.forEach((child) => walk(child, { bold: false, italic: false, underline: false }, 0));
+  closeAll();
+
+  return { text: out, found };
+}
+
+const TAGS: Record<FormatKind, string> = { bold: "b", italic: "i", underline: "u" };
+const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
+
+/** Marked text to HTML for the page editor. Newlines stay as text; the editor shows them with pre-wrap. */
+export function markedToHtml(source: string): string {
+  const { plain, toggles } = parseFormatting(source, false);
+  const on: Record<FormatKind, boolean> = { bold: false, italic: false, underline: false };
+  const open = () => KINDS.filter((k) => on[k]);
+  let html = "";
+  for (let i = 0; i <= plain.length; i += 1) {
+    const flips = toggles.get(i);
+    if (flips) {
+      html += open().reverse().map((k) => `</${TAGS[k]}>`).join("");
+      for (const k of flips) on[k] = !on[k];
+      html += open().map((k) => `<${TAGS[k]}>`).join("");
+    }
+    if (i < plain.length) html += ESCAPES[plain[i]] ?? plain[i];
+  }
+  return html;
+}

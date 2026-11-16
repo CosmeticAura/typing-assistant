@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="115" fill="#0A84FF"/>
+  <g transform="translate(0,-14)">
+    <!-- A page whose bottom edge drips ink: the drip is the writer. -->
+    <path fill="#FFFFFF" d="M140 82 H312 L372 142 V330 C372 342 364 348 352 348 H306
+      C286 348 284 374 256 374 C228 374 226 348 206 348 H160 C148 348 140 342 140 330 Z"/>
+    <path fill="#FFFFFF" d="M256 392 C256 392 226 430 226 448 A30 30 0 0 0 286 448 C286 430 256 392 256 392 Z"/>
+    <path fill="#B9D9FF" d="M312 82 V142 H372 Z"/>
+    <rect x="172" y="176" width="168" height="20" rx="10" fill="#C7D3E3"/>
+    <rect x="172" y="220" width="168" height="20" rx="10" fill="#C7D3E3"/>
+    <rect x="172" y="264" width="88" height="20" rx="10" fill="#C7D3E3"/>
+    <rect x="274" y="252" width="12" height="44" rx="3" fill="#0A84FF"/>
+  </g>
+</svg>

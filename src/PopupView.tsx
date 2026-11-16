@@ -1,0 +1,569 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import {
+  DEFAULT_SETTINGS,
+  type DripwriterMessage,
+  type DripwriterResponse,
+  type DripwriterSettings,
+  type TargetFrameResponse,
+  type TypingStatus
+} from "./types";
+import { VERSION_TAG } from "~/lib/version";
+import { editorToMarked, htmlToMarked, markedToHtml, type FormatKind } from "~/lib/formatting";
+
+const FORMAT_KEYS: Record<string, FormatKind> = { b: "bold", i: "italic", u: "underline" };
+const FORMATS = ["bold", "italic", "underline"] as const;
+const MOD = /Mac/i.test(navigator.platform) ? "Cmd" : "Ctrl";
+
+type StatusState = "idle" | "running" | "error" | "done";
+
+function stateForStatus(status: TypingStatus, settled: StatusState): StatusState {
+  if (status.failed) return "error";
+  return status.running ? "running" : settled;
+}
+
+const TITLE = "Typing Assistant";
+const TITLE_SPLIT = 6;
+const THEME_KEY = "dripwriterTheme";
+
+const AUTO_KEYS = ["breakFrequencySeconds", "breakMaxSeconds"] as const;
+type AutoKey = (typeof AUTO_KEYS)[number];
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+// Long text gets more frequent, longer breaks. A short reply barely pauses.
+function autoFor(text: string): Pick<DripwriterSettings, AutoKey> {
+  const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+  return {
+    breakFrequencySeconds: clamp(Math.round((180 - words / 5) / 5) * 5, 45, 180),
+    breakMaxSeconds: clamp(Math.round(8 + words / 50), 4, 25)
+  };
+}
+
+// Eases the shown value toward `value` when a paste moved it. Typing and drags snap.
+function useGlide(value: number, glide: boolean, ms = 220) {
+  const [shown, setShown] = useState(value);
+  const shownRef = useRef(value);
+  const userSet = useRef<number | null>(null);
+
+  useEffect(() => {
+    const from = shownRef.current;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!glide || userSet.current === value || from === value || reduce) {
+      shownRef.current = value;
+      setShown(value);
+      return;
+    }
+    const t0 = performance.now();
+    let raf = 0;
+    const tick = (now: number) => {
+      const p = Math.min(1, (now - t0) / ms);
+      shownRef.current = from + (value - from) * (1 - (1 - p) ** 3);
+      setShown(shownRef.current);
+      if (p < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [value, glide, ms]);
+
+  // During a drag, render the dragged value directly so React never pulls the thumb back.
+  const current = userSet.current === value ? value : shown;
+  return { current, gliding: current !== value, markUser: (v: number) => { userSet.current = v; } };
+}
+
+function MixRow({ id, label, unit, min, max, step = 1, value, onChange, autoConfig, glide = false }: {
+  id: string; label: string; unit: string;
+  min: number; max: number; step?: number;
+  value: number; onChange: (v: number) => void;
+  autoConfig?: boolean;
+  glide?: boolean;
+}) {
+  const { current, gliding, markUser } = useGlide(value, glide);
+  const pct = (current - min) / (max - min) * 100;
+
+  return (
+    <div className="mix-row">
+      <label className="mr-label" htmlFor={id}>
+        {label}
+        {autoConfig && <span key={value} className="auto-badge" role="img" aria-label="auto, follows text length">●</span>}
+      </label>
+      <div className="mr-track-wrap">
+        <input
+          id={id}
+          type="range" min={min} max={max}
+          step={gliding ? "any" : step}
+          value={current}
+          style={{ "--pct": `${pct}%` } as React.CSSProperties}
+          onChange={e => {
+            const v = Number(e.target.value);
+            markUser(v);
+            onChange(v);
+          }}
+        />
+      </div>
+      <span className="mr-val"><span>{value}</span><em>{unit}</em></span>
+    </div>
+  );
+}
+
+const STORAGE_KEY = "dripwriterSettings";
+
+export default function PopupView() {
+  const [settings, setSettings] = useState<DripwriterSettings>(DEFAULT_SETTINGS);
+  const [statusDetail, setStatusDetail] = useState<string>(
+    "Idle. Click into any text box, then press Start."
+  );
+  const [statusState, setStatusState] = useState<StatusState>("idle");
+  const [resumable, setResumable] = useState(false);
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [titleLen, setTitleLen] = useState(TITLE.length);
+  const loaded = useRef(false);
+  const themeLoaded = useRef(false);
+  // Sliders the user dragged this session. Those stop following the text.
+  const [manual, setManual] = useState<Set<AutoKey>>(new Set());
+  // Set by a paste that replaces all the text. New text starts over, so the pins go.
+  const freshPaste = useRef(false);
+  const editor = useRef<HTMLDivElement>(null);
+  // The marked text the page editor last produced, so its own edits never re-render it (that would move the caret).
+  const lastEmitted = useRef<string | null>(null);
+  const [active, setActive] = useState<Record<FormatKind, boolean>>({ bold: false, italic: false, underline: false });
+  // Pasted text arrives all at once, so the sliders glide to it. Typed text snaps.
+  const pasted = useRef(false);
+  const [glide, setGlide] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    (async () => {
+      const stored = (await chrome.storage.local.get({ dripwriterSettings: DEFAULT_SETTINGS })) as {
+        dripwriterSettings?: Partial<DripwriterSettings>;
+      };
+
+      const merged: DripwriterSettings = {
+        ...DEFAULT_SETTINGS,
+        ...stored.dripwriterSettings
+      };
+
+      if (merged.breakMaxSeconds < merged.breakMinSeconds) {
+        merged.breakMaxSeconds = merged.breakMinSeconds;
+      }
+
+      if (cancelled) return;
+      setSettings(merged);
+      // A saved value that differs from what the text would give was dragged by hand, so keep it pinned.
+      if (merged.text.trim()) {
+        const auto = autoFor(merged.text);
+        setManual(new Set(AUTO_KEYS.filter((key) => merged[key] !== auto[key])));
+      }
+      loaded.current = true;
+
+      void refreshStatus();
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!loaded.current) return;
+    void chrome.storage.local.set({ [STORAGE_KEY]: settings });
+  }, [settings]);
+
+  useEffect(() => {
+    chrome.storage.local.get({ [THEME_KEY]: "dark" }).then(r => {
+      setTheme((r[THEME_KEY] as "dark" | "light") || "dark");
+      themeLoaded.current = true;
+    });
+  }, []);
+
+  useEffect(() => {
+    document.body.dataset.theme = theme;
+    if (!themeLoaded.current) return;
+    void chrome.storage.local.set({ [THEME_KEY]: theme });
+  }, [theme]);
+
+  useEffect(() => {
+    chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+      if (!tab?.id) return;
+      const key = `title_played_${tab.id}`;
+      chrome.storage.session.get(key).then(r => {
+        if (!r[key]) {
+          chrome.storage.session.set({ [key]: true });
+          setTitleLen(0);
+        }
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    if (titleLen >= TITLE.length) return;
+    const t = setTimeout(() => setTitleLen(l => l + 1), 55);
+    return () => clearTimeout(t);
+  }, [titleLen]);
+
+  const sendToActiveTab = useCallback(
+    async (
+      message: DripwriterMessage,
+      reportErrors = true
+    ): Promise<DripwriterResponse | null> => {
+      const fail = (detail: string) => {
+        if (!reportErrors) return;
+        setStatusDetail(detail);
+        setStatusState("error");
+      };
+
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+
+      if (!tab?.id) {
+        fail("No active tab to type into.");
+        return null;
+      }
+
+      const isDocs = tab.url?.startsWith("https://docs.google.com/document/");
+      let frameId: number | undefined = isDocs ? 0 : undefined;
+
+      if (!isDocs) {
+        const res = (await chrome.runtime.sendMessage({
+          type: "GET_TARGET_FRAME",
+          tabId: tab.id
+        })) as TargetFrameResponse | undefined;
+
+        if (res?.frameId == null) {
+          fail("Click into a text box on the page, then press Start.");
+          return null;
+        }
+        frameId = res.frameId;
+      }
+
+      try {
+        return (await chrome.tabs.sendMessage(
+          tab.id,
+          message,
+          frameId != null ? { frameId } : undefined
+        )) as DripwriterResponse;
+      } catch {
+        fail("Reload the page so the extension can attach, then try again.");
+        return null;
+      }
+    },
+    []
+  );
+
+  const refreshStatus = useCallback(async () => {
+    // Status polls must not paint an error. A missing target or a blip while
+    // a run is in progress used to flip the bar red and stop the live updates.
+    const response = await sendToActiveTab({ type: "GET_STATUS" }, false);
+    if (!response) return;
+    setStatusDetail(response.status.detail);
+    setStatusState(stateForStatus(response.status, "idle"));
+    setResumable(Boolean(response.status.resumable) && !response.status.running);
+  }, [sendToActiveTab]);
+
+  useEffect(() => {
+    if (statusState !== "running") return;
+    const id = setInterval(() => void refreshStatus(), 500);
+    return () => clearInterval(id);
+  }, [statusState, refreshStatus]);
+
+  const onStart = useCallback(
+    async (event: React.FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+
+      if (!settings.text.trim()) {
+        setStatusDetail("Paste some text into the extension first.");
+        setStatusState("error");
+        return;
+      }
+
+      let payload = settings;
+      if (settings.breakMaxSeconds < settings.breakMinSeconds) {
+        payload = { ...settings, breakMaxSeconds: settings.breakMinSeconds };
+        setSettings(payload);
+      }
+
+      setResumable(false);
+
+      const response = await sendToActiveTab({ type: "START_DRIP", payload });
+      if (!response) return;
+
+      setStatusDetail(response.status.detail);
+      setStatusState(stateForStatus(response.status, "done"));
+
+      if (response.ok) {
+        window.close();
+      }
+    },
+    [settings, sendToActiveTab]
+  );
+
+  const onStop = useCallback(async () => {
+    const response = await sendToActiveTab({ type: "STOP_DRIP" });
+    if (!response) {
+      setStatusDetail("Stopped locally.");
+      setStatusState("idle");
+      setResumable(false);
+      return;
+    }
+    setStatusDetail(response.status.detail);
+    setStatusState("idle");
+    setResumable(Boolean(response.status.resumable) && !response.status.running);
+  }, [sendToActiveTab]);
+
+  const onResume = useCallback(async () => {
+    const response = await sendToActiveTab({ type: "RESUME_DRIP", payload: { ...settings } });
+    if (!response) return;
+
+    setStatusDetail(response.status.detail);
+    setStatusState(stateForStatus(response.status, "done"));
+
+    if (!response.status.resumable) {
+      setResumable(false);
+    }
+
+    if (response.ok) {
+      window.close();
+    }
+  }, [settings, sendToActiveTab]);
+
+  const onDiagnostics = useCallback(async () => {
+    const response = await sendToActiveTab({ type: "RUN_DIAGNOSTICS" });
+    if (!response) return;
+    setResumable(false);
+    setStatusDetail(response.status.detail);
+
+    setStatusState(stateForStatus(response.status, "done"));
+    if (response.ok) window.close();
+  }, [sendToActiveTab]);
+
+  const update = <K extends keyof DripwriterSettings>(key: K, value: DripwriterSettings[K]) => {
+    setSettings((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const updateManual = (key: AutoKey, value: number) => {
+    setManual((prev) => new Set(prev).add(key));
+    update(key, value);
+  };
+
+  // Runs on typing or pasting only, so values saved from a past session are left alone on open.
+  const updateText = (text: string) => {
+    const auto = autoFor(text);
+    setGlide(pasted.current);
+    pasted.current = false;
+    const pins = freshPaste.current ? new Set<AutoKey>() : manual;
+    if (freshPaste.current) {
+      freshPaste.current = false;
+      setManual(pins);
+    }
+    setSettings((prev) => {
+      const next = { ...prev, text };
+      for (const key of AUTO_KEYS) if (!pins.has(key)) next[key] = auto[key];
+      next.breakMaxSeconds = Math.max(next.breakMaxSeconds, next.breakMinSeconds);
+      return next;
+    });
+  };
+
+  const hasText = settings.text.trim() !== "";
+
+  // Show saved or reset text in the page editor. Skipped when the editor itself made the change.
+  useEffect(() => {
+    const el = editor.current;
+    if (!el || settings.text === lastEmitted.current) return;
+    el.innerHTML = markedToHtml(settings.text);
+    lastEmitted.current = settings.text;
+  }, [settings.text]);
+
+  // Light up B, I, U for the formatting at the caret, like the Docs toolbar.
+  useEffect(() => {
+    document.execCommand("defaultParagraphSeparator", false, "div");
+    const onSelect = () => {
+      if (!editor.current?.contains(document.getSelection()?.anchorNode ?? null)) return;
+      setActive({
+        bold: document.queryCommandState("bold"),
+        italic: document.queryCommandState("italic"),
+        underline: document.queryCommandState("underline")
+      });
+    };
+    document.addEventListener("selectionchange", onSelect);
+    return () => document.removeEventListener("selectionchange", onSelect);
+  }, []);
+
+  const emitEditor = () => {
+    if (!editor.current) return;
+    const text = editorToMarked(editor.current);
+    lastEmitted.current = text;
+    updateText(text);
+  };
+
+  const applyFormat = (kind: FormatKind) => {
+    editor.current?.focus();
+    document.execCommand(kind);
+    setActive((a) => ({ ...a, [kind]: document.queryCommandState(kind) }));
+    emitEditor();
+  };
+
+  return (
+    <main className="shell">
+      <header className="hero">
+        <h1 className="title">
+          {TITLE.slice(0, Math.min(titleLen, TITLE_SPLIT))}
+          {titleLen > TITLE_SPLIT ? <em>{TITLE.slice(TITLE_SPLIT, titleLen)}</em> : null}
+          {titleLen < TITLE.length && <span className="title-cursor" />}
+        </h1>
+        <button
+          type="button"
+          className="theme-toggle"
+          onClick={() => setTheme(t => t === "dark" ? "light" : "dark")}
+          aria-label="Toggle theme"
+        >
+          {theme === "dark" ? "☀️" : "🌙"}
+        </button>
+        <ol className="subcopy">
+          <li>Paste text</li>
+          <li>Click where you want to type</li>
+          <li>Hit <kbd>START</kbd></li>
+          <li>Let the extension type it at a natural, comfortable pace.</li>
+        </ol>
+      </header>
+
+      <section className="status" data-state={statusState}>
+        {statusDetail}
+      </section>
+
+      <form className="panel" onSubmit={onStart}>
+        <div className="text-block">
+          <span className="text-block__label" id="text-label">Text to type</span>
+          <div className="doc">
+            <div className="doc-toolbar" role="toolbar" aria-label="Formatting">
+              <span className="doc-font" aria-hidden="true">Arial</span>
+              <span className="doc-size" aria-hidden="true">11</span>
+              <span className="doc-sep" aria-hidden="true" />
+              {FORMATS.map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  className={`fmt-btn fmt-btn--${kind}`}
+                  aria-label={kind[0].toUpperCase() + kind.slice(1)}
+                  aria-pressed={active[kind]}
+                  title={`${kind[0].toUpperCase()}${kind.slice(1)} (${MOD}+${kind[0].toUpperCase()})`}
+                  // Keep the text selection when the button is pressed.
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFormat(kind)}
+                >
+                  {kind[0].toUpperCase()}
+                </button>
+              ))}
+            </div>
+            <div className="doc-canvas" onMouseDown={(e) => {
+              // Clicking the grey around the page puts the caret in the page, like Docs.
+              if (e.target === e.currentTarget) { e.preventDefault(); editor.current?.focus(); }
+            }}>
+              <div
+                ref={editor}
+                id="text"
+                className="doc-page"
+                contentEditable
+                suppressContentEditableWarning
+                role="textbox"
+                aria-multiline="true"
+                aria-labelledby="text-label"
+                spellCheck
+                data-placeholder="Paste the text you want typed into any text box..."
+                onInput={emitEditor}
+                onPaste={(e) => {
+                  const t = e.currentTarget;
+                  pasted.current = true;
+                  const sel = document.getSelection()?.toString() ?? "";
+                  freshPaste.current = !t.textContent || sel.trim() === (t.textContent ?? "").trim();
+                  // Always insert clean: rich pastes keep bold, italic and underline, nothing else.
+                  e.preventDefault();
+                  const marked = htmlToMarked(e.clipboardData.getData("text/html"));
+                  if (marked !== null) document.execCommand("insertHTML", false, markedToHtml(marked));
+                  else document.execCommand("insertText", false, e.clipboardData.getData("text/plain"));
+                }}
+                onKeyDown={(e) => {
+                  // Tab types a tab. Shift+Tab still moves focus out of the page.
+                  if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                    e.preventDefault();
+                    document.execCommand("insertText", false, "\t");
+                  }
+                  // Cmd/Ctrl+B, I, U format here instead of opening browser shortcuts (bookmarks in Zen).
+                  const kind = FORMAT_KEYS[e.key.toLowerCase()];
+                  if (kind && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+                    e.preventDefault();
+                    applyFormat(kind);
+                  }
+                }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="mixer">
+
+          {/* Speed */}
+          <div className="mix-group">
+            <div className="mix-options-hd">Options</div>
+            <div className="mix-group-hd">Speed</div>
+            <MixRow id="wpm" label="Typing speed"  unit="wpm" min={20}  max={150} value={settings.wpm}          onChange={v => update("wpm", v)} />
+            <MixRow id="sv"  label="Speed variance" unit="%"   min={0}   max={80}  value={settings.speedVariance} onChange={v => update("speedVariance", v)} />
+          </div>
+
+          {/* Breaks */}
+          <div className="mix-group">
+            <div className="mix-group-hd">Breaks</div>
+            <MixRow id="bf"   label="Break frequency" unit="s"  min={15} max={180} step={5} value={settings.breakFrequencySeconds}  onChange={v => updateManual("breakFrequencySeconds", v)} autoConfig={hasText && !manual.has("breakFrequencySeconds")} glide={glide} />
+            <MixRow id="bfv"  label="Frequency vary"  unit="%"  min={0}  max={100} step={5} value={settings.breakFrequencyVariance} onChange={v => update("breakFrequencyVariance", v)} />
+            <MixRow id="bmin" label="Shortest break"  unit="s"  min={3}  max={20}           value={settings.breakMinSeconds}        onChange={v => update("breakMinSeconds", v)} />
+            <MixRow id="bmax" label="Longest break"   unit="s" min={4}  max={25}           value={settings.breakMaxSeconds}       onChange={v => updateManual("breakMaxSeconds", v)} autoConfig={hasText && !manual.has("breakMaxSeconds")} glide={glide} />
+          </div>
+
+          {/* Natural Mistakes */}
+          <div className="mix-group">
+            <div className="mix-group-hd">Natural Mistakes</div>
+            <MixRow id="typo" label="Typos"        unit="%" min={0} max={25} value={settings.typoRate}   onChange={v => update("typoRate", v)} />
+            <MixRow id="fs"   label="False starts" unit="%" min={0} max={20} value={settings.detourRate} onChange={v => update("detourRate", v)} />
+          </div>
+
+        </div>
+
+        <div className="actions">
+          <button type="submit" className="button button--primary">
+            Start
+          </button>
+          {resumable && statusState !== "running" && (
+            <button
+              type="button"
+              className="button button--ghost"
+              onClick={() => void onResume()}
+            >
+              Resume
+            </button>
+          )}
+          <button
+            type="button"
+            className="button button--ghost"
+            onClick={() => void onDiagnostics()}
+          >
+            Run Test
+          </button>
+          {statusState === "running" && (
+            <button
+              type="button"
+              className="button button--ghost"
+              onClick={() => void onStop()}
+            >
+              Stop
+            </button>
+          )}
+        </div>
+      </form>
+
+      <footer className="popup-footer">
+        <span className="footer-brand">Typing Assistant</span>
+        <span className="popup-version">{VERSION_TAG}</span>
+      </footer>
+
+    </main>
+  );
+}
