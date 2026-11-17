@@ -6,7 +6,7 @@
 //
 // See tests/integration/README.md for setup.
 
-export const CDP_URL = process.env.DRIPWRITER_CDP_URL ?? "http://localhost:9224";
+export const CDP_URL = process.env.TYPING_ASSISTANT_CDP_URL ?? "http://localhost:9224";
 export const EXT_NAME = "Typing Assistant";
 
 export async function getTargets() {
@@ -91,7 +91,7 @@ export async function waitForEditor(page) {
 }
 
 /**
- * Finds every live Dripwriter isolated world.
+ * Finds every live Typing Assistant isolated world.
  *
  * Isolated worlds are per-FRAME, so the about:blank `docs-texteventtarget-iframe`
  * has its own realm with its own EventTarget.prototype. That realm owns the element
@@ -266,7 +266,7 @@ export function startTyping(worker, settings) {
     `(async () => {
       const tabs = await chrome.tabs.query({ url: "https://docs.google.com/document/*" });
       const response = await chrome.tabs.sendMessage(tabs[0].id, {
-        type: "START_DRIP", payload: ${JSON.stringify(settings)}
+        type: "START_TYPING", payload: ${JSON.stringify(settings)}
       });
       return JSON.stringify(response.status);
     })()`

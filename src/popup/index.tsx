@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   DEFAULT_SETTINGS,
-  type DripwriterMessage,
-  type DripwriterResponse,
-  type DripwriterSettings,
+  type TypingMessage,
+  type TypingResponse,
+  type TypingSettings,
   type TargetFrameResponse,
   type TypingStatus
-} from "./types";
+} from "~/types";
+import "./popup.css";
 import { VERSION_TAG } from "~/lib/version";
 import { editorToMarked, htmlToMarked, markedToHtml, type FormatKind } from "~/lib/formatting";
 
@@ -24,7 +25,7 @@ function stateForStatus(status: TypingStatus, settled: StatusState): StatusState
 
 const TITLE = "Typing Assistant";
 const TITLE_SPLIT = 6;
-const THEME_KEY = "dripwriterTheme";
+const THEME_KEY = "typingAssistantTheme";
 
 const AUTO_KEYS = ["breakFrequencySeconds", "breakMaxSeconds"] as const;
 type AutoKey = (typeof AUTO_KEYS)[number];
@@ -32,7 +33,7 @@ type AutoKey = (typeof AUTO_KEYS)[number];
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 // Long text gets more frequent, longer breaks. A short reply barely pauses.
-function autoFor(text: string): Pick<DripwriterSettings, AutoKey> {
+function autoFor(text: string): Pick<TypingSettings, AutoKey> {
   const words = text.trim() ? text.trim().split(/\s+/).length : 0;
   return {
     breakFrequencySeconds: clamp(Math.round((180 - words / 5) / 5) * 5, 45, 180),
@@ -106,10 +107,26 @@ function MixRow({ id, label, unit, min, max, step = 1, value, onChange, autoConf
   );
 }
 
-const STORAGE_KEY = "dripwriterSettings";
+const STORAGE_KEY = "typingAssistantSettings";
+// Keys from before the rename. Read once, copied to the new keys, then removed.
+const OLD_KEYS = { [STORAGE_KEY]: "dripwriterSettings", [THEME_KEY]: "dripwriterTheme" };
 
-export default function PopupView() {
-  const [settings, setSettings] = useState<DripwriterSettings>(DEFAULT_SETTINGS);
+async function migrateOldKeys() {
+  const old = await chrome.storage.local.get([...Object.keys(OLD_KEYS), ...Object.values(OLD_KEYS)]);
+  // A value already under the new key is newer, so it wins.
+  const moved = Object.fromEntries(
+    Object.entries(OLD_KEYS)
+      .filter(([to, from]) => old[from] !== undefined && old[to] === undefined)
+      .map(([to, from]) => [to, old[from]])
+  );
+  if (!Object.values(OLD_KEYS).some((from) => old[from] !== undefined)) return;
+  if (Object.keys(moved).length) await chrome.storage.local.set(moved);
+  await chrome.storage.local.remove(Object.values(OLD_KEYS));
+}
+const migrated = migrateOldKeys().catch(() => undefined);
+
+export default function Popup() {
+  const [settings, setSettings] = useState<TypingSettings>(DEFAULT_SETTINGS);
   const [statusDetail, setStatusDetail] = useState<string>(
     "Idle. Click into any text box, then press Start."
   );
@@ -135,13 +152,15 @@ export default function PopupView() {
     let cancelled = false;
 
     (async () => {
-      const stored = (await chrome.storage.local.get({ dripwriterSettings: DEFAULT_SETTINGS })) as {
-        dripwriterSettings?: Partial<DripwriterSettings>;
-      };
+      await migrated;
+      const stored = (await chrome.storage.local.get({ [STORAGE_KEY]: DEFAULT_SETTINGS })) as Record<
+        string,
+        Partial<TypingSettings> | undefined
+      >;
 
-      const merged: DripwriterSettings = {
+      const merged: TypingSettings = {
         ...DEFAULT_SETTINGS,
-        ...stored.dripwriterSettings
+        ...stored[STORAGE_KEY]
       };
 
       if (merged.breakMaxSeconds < merged.breakMinSeconds) {
@@ -171,7 +190,7 @@ export default function PopupView() {
   }, [settings]);
 
   useEffect(() => {
-    chrome.storage.local.get({ [THEME_KEY]: "dark" }).then(r => {
+    migrated.then(() => chrome.storage.local.get({ [THEME_KEY]: "dark" })).then(r => {
       setTheme((r[THEME_KEY] as "dark" | "light") || "dark");
       themeLoaded.current = true;
     });
@@ -204,9 +223,9 @@ export default function PopupView() {
 
   const sendToActiveTab = useCallback(
     async (
-      message: DripwriterMessage,
+      message: TypingMessage,
       reportErrors = true
-    ): Promise<DripwriterResponse | null> => {
+    ): Promise<TypingResponse | null> => {
       const fail = (detail: string) => {
         if (!reportErrors) return;
         setStatusDetail(detail);
@@ -241,7 +260,7 @@ export default function PopupView() {
           tab.id,
           message,
           frameId != null ? { frameId } : undefined
-        )) as DripwriterResponse;
+        )) as TypingResponse;
       } catch {
         fail("Reload the page so the extension can attach, then try again.");
         return null;
@@ -284,7 +303,7 @@ export default function PopupView() {
 
       setResumable(false);
 
-      const response = await sendToActiveTab({ type: "START_DRIP", payload });
+      const response = await sendToActiveTab({ type: "START_TYPING", payload });
       if (!response) return;
 
       setStatusDetail(response.status.detail);
@@ -298,7 +317,7 @@ export default function PopupView() {
   );
 
   const onStop = useCallback(async () => {
-    const response = await sendToActiveTab({ type: "STOP_DRIP" });
+    const response = await sendToActiveTab({ type: "STOP_TYPING" });
     if (!response) {
       setStatusDetail("Stopped locally.");
       setStatusState("idle");
@@ -311,7 +330,7 @@ export default function PopupView() {
   }, [sendToActiveTab]);
 
   const onResume = useCallback(async () => {
-    const response = await sendToActiveTab({ type: "RESUME_DRIP", payload: { ...settings } });
+    const response = await sendToActiveTab({ type: "RESUME_TYPING", payload: { ...settings } });
     if (!response) return;
 
     setStatusDetail(response.status.detail);
@@ -336,7 +355,7 @@ export default function PopupView() {
     if (response.ok) window.close();
   }, [sendToActiveTab]);
 
-  const update = <K extends keyof DripwriterSettings>(key: K, value: DripwriterSettings[K]) => {
+  const update = <K extends keyof TypingSettings>(key: K, value: TypingSettings[K]) => {
     setSettings((prev) => ({ ...prev, [key]: value }));
   };
 

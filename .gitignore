@@ -41,17 +41,3 @@ Thumbs.db
 .vscode/
 *.swp
 .temp
-
-# Not part of the extension repo.
-website/
-cloudflare/
-redirect/
-docs/
-meta/
-.claude/
-.github/
-bump-version.sh
-design/old-icon-2026-11-16/
-design/removed-2026-11-16/
-.DS_Store
-NEEDS_HUMAN.md

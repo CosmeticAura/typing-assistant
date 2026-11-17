@@ -2,7 +2,7 @@
 
 A browser extension that types your text for you at a human pace. It works in Google Docs, Word Online and any normal text box, with natural speed changes, small typos it fixes, and short breaks.
 
-![Typing Assistant logo](design/logo-2026-11-16/logo.svg.png)
+![Typing Assistant logo](brand/logo.png)
 
 ## What it does
 

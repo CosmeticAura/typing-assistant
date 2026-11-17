@@ -23,10 +23,6 @@
   ],
   "exclude": [
     "node_modules",
-    "build",
-    "website",
-    "meta",
-    ".claude",
-    "redirect"
+    "build"
   ]
 }

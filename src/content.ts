@@ -7,10 +7,10 @@ export const config: PlasmoCSConfig = {
 };
 
 import {
-  type DripwriterMessage,
-  type DripwriterResponse,
+  type TypingMessage,
+  type TypingResponse,
   DEFAULT_SETTINGS,
-  type DripwriterSettings,
+  type TypingSettings,
   type FrameMessage,
   type TypingStatus
 } from "./types";
@@ -35,7 +35,7 @@ interface RunState {
    */
   superseded?: boolean;
   /**
-   * Resolved when the run's async body fully exits, so stopDrip can await the
+   * Resolved when the run's async body fully exits, so stopTyping can await the
    * unwind — in-flight verified insertion included — before reporting status.
    */
   haltPromise: Promise<void>;
@@ -45,7 +45,7 @@ interface RunState {
    * committed prefix, so Stop must save them for Resume to delete first.
    */
   strayChars: number;
-  /** Resolves any pending wait() timer immediately so stopDrip doesn't block. */
+  /** Resolves any pending wait() timer immediately so stopTyping doesn't block. */
   cancelWait?: () => void;
 }
 
@@ -61,7 +61,7 @@ interface ResumeState {
    * Typing knobs are only a fallback for a resume that arrives without a
    * payload — the popup's current knobs replace them when present.
    */
-  settings: DripwriterSettings;
+  settings: TypingSettings;
   /**
    * Number of verified characters committed before the stop: every loop index
    * below this provably landed (insertion is verified before the index moves).
@@ -91,27 +91,27 @@ let currentStatus: TypingStatus = {
   detail: "Idle. Click where you want the text to start, then press Start."
 };
 
-const DRIPWRITER_MESSAGE_TYPES = new Set([
+const TYPING_MESSAGE_TYPES = new Set([
   "GET_STATUS",
-  "STOP_DRIP",
-  "RESUME_DRIP",
+  "STOP_TYPING",
+  "RESUME_TYPING",
   "RUN_DIAGNOSTICS",
-  "START_DRIP"
+  "START_TYPING"
 ]);
 
-function isDripwriterMessage(message: unknown): message is DripwriterMessage {
+function isTypingMessage(message: unknown): message is TypingMessage {
   if (!message || typeof message !== "object" || !("type" in message)) {
     return false;
   }
   const type = (message as { type: unknown }).type;
-  return typeof type === "string" && DRIPWRITER_MESSAGE_TYPES.has(type);
+  return typeof type === "string" && TYPING_MESSAGE_TYPES.has(type);
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   // Frame-targeting messages (GET_TARGET_FRAME, EDITABLE_FOCUSED) are for the
   // service worker. Responding here would steal that reply — Chrome keeps the
   // first sendResponse — and the popup would think no editor was focused.
-  if (!isDripwriterMessage(message)) {
+  if (!isTypingMessage(message)) {
     return;
   }
 
@@ -150,20 +150,20 @@ document.addEventListener(
   true
 );
 
-async function handleMessage(message: DripwriterMessage): Promise<DripwriterResponse> {
+async function handleMessage(message: TypingMessage): Promise<TypingResponse> {
   switch (message?.type) {
     case "GET_STATUS":
       return { ok: true, status: getStatus() };
 
-    case "STOP_DRIP": {
+    case "STOP_TYPING": {
       // Awaited so the run's unwind (which captures the resumable state after any
       // in-flight insert settles) has finished and the status is final.
-      const result = await stopDrip();
+      const result = await stopTyping();
       return { ok: result.ok, status: result.status };
     }
 
-    case "RESUME_DRIP": {
-      const result = resumeDrip(message.payload);
+    case "RESUME_TYPING": {
+      const result = resumeTyping(message.payload);
       return { ok: result.ok, status: result.status, error: result.error };
     }
 
@@ -172,11 +172,11 @@ async function handleMessage(message: DripwriterMessage): Promise<DripwriterResp
       return { ok: result.ok, status: result.status };
     }
 
-    case "START_DRIP": {
+    case "START_TYPING": {
       if (!message.payload || typeof message.payload.text !== "string") {
         return { ok: false, status: getStatus(), error: "Missing settings." };
       }
-      const result = startDrip(message.payload);
+      const result = startTyping(message.payload);
       return { ok: result.ok, status: result.status, error: result.error };
     }
 
@@ -185,8 +185,8 @@ async function handleMessage(message: DripwriterMessage): Promise<DripwriterResp
   }
 }
 
-function startDrip(
-  settings: DripwriterSettings,
+function startTyping(
+  settings: TypingSettings,
   onSettled?: (result: { ok: boolean; error?: string }) => void
 ): { ok: boolean; status: TypingStatus; error?: string } {
   if (!settings.text.trim()) {
@@ -205,7 +205,7 @@ function startDrip(
   acquireWakeLock();
   setStatus(true, "Starting to type in 3...");
 
-  void runDripwriter(run, normalizeSettings(settings))
+  void runTyping(run, normalizeSettings(settings))
     .finally(() => resolveHalt())
     .catch(() => {});
 
@@ -217,8 +217,8 @@ function startDrip(
  * console bridge's public contract (start/stop/test/status) is unchanged, and
  * an API consumer that wants the rest typed can simply call start() again.
  */
-function resumeDrip(
-  payload: ({ text: string } & Partial<DripwriterSettings>) | undefined
+function resumeTyping(
+  payload: ({ text: string } & Partial<TypingSettings>) | undefined
 ): { ok: boolean; status: TypingStatus; error?: string } {
   if (activeRun) {
     setStatus(true, "Typing Assistant is already typing.");
@@ -249,7 +249,7 @@ function resumeDrip(
   acquireWakeLock();
   setStatus(true, "Starting to type in 3...");
 
-  void runDripwriter(run, liveSettings, saved)
+  void runTyping(run, liveSettings, saved)
     .finally(() => resolveHalt())
     .catch(() => {});
 
@@ -270,7 +270,7 @@ function createRun(
   };
 }
 
-async function stopDrip(): Promise<{ ok: boolean; status: TypingStatus }> {
+async function stopTyping(): Promise<{ ok: boolean; status: TypingStatus }> {
   const run = activeRun;
 
   // Nothing to stop: report the live status as-is instead of clobbering a
@@ -325,7 +325,7 @@ function statusForHarness(id: string): string {
 }
 
 function acquireWakeLock() {
-  void navigator.locks.request("dripwriter-active", () =>
+  void navigator.locks.request("typing-assistant-active", () =>
     new Promise<void>(resolve => { releaseLock = resolve; })
   );
 }
@@ -349,9 +349,9 @@ function stopRun(detail?: string, supersede = false) {
   }
 }
 
-async function runDripwriter(
+async function runTyping(
   run: RunState,
-  settings: DripwriterSettings,
+  settings: TypingSettings,
   resume: ResumeState | null = null
 ) {
   // First position NOT yet provably committed. Everything the loop verifies
@@ -521,7 +521,7 @@ async function runDripwriter(
  */
 async function finalizeHaltedRun(
   run: RunState,
-  settings: DripwriterSettings,
+  settings: TypingSettings,
   resume: ResumeState | null,
   harnessId: string,
   nextIndex: number
@@ -715,7 +715,7 @@ async function runCountdownWithPrefix(run: RunState, prefix: string) {
   }
 }
 
-function normalizeSettings(settings: DripwriterSettings): DripwriterSettings {
+function normalizeSettings(settings: TypingSettings): TypingSettings {
   const merged = { ...DEFAULT_SETTINGS, ...settings };
   const breakMinSeconds = clamp(Math.round(merged.breakMinSeconds), 3, 60);
   const breakMaxSeconds = clamp(Math.round(merged.breakMaxSeconds), breakMinSeconds, 90);
@@ -766,7 +766,7 @@ function buildNeighborMap() {
   return map;
 }
 
-function shouldMistype(char: string, settings: DripwriterSettings) {
+function shouldMistype(char: string, settings: TypingSettings) {
   return /[a-zA-Z,./]/.test(char) && Math.random() < settings.typoRate / 100;
 }
 
@@ -784,7 +784,7 @@ function getNearbyTypo(char: string) {
 
 function shouldTakeBreak(
   run: RunState,
-  settings: DripwriterSettings,
+  settings: TypingSettings,
   text: string,
   index: number
 ) {
@@ -800,13 +800,13 @@ function shouldTakeBreak(
   return /\s|[.,!?;:]/.test(previousChar);
 }
 
-function computeBreakThreshold(settings: DripwriterSettings) {
+function computeBreakThreshold(settings: TypingSettings) {
   const variance = settings.breakFrequencyVariance / 100;
   const multiplier = 1 + (Math.random() * 2 - 1) * variance;
   return Math.max(1000, settings.breakFrequencySeconds * 1000 * multiplier);
 }
 
-async function takeBreak(run: RunState, settings: DripwriterSettings) {
+async function takeBreak(run: RunState, settings: TypingSettings) {
   const durationSeconds = randomBetween(settings.breakMinSeconds, settings.breakMaxSeconds);
   run.activeTypingMs = 0;
   run.nextBreakThresholdMs = computeBreakThreshold(settings);
@@ -838,7 +838,7 @@ async function typeLiteral(
   run: RunState,
   harness: Harness,
   text: string,
-  settings: DripwriterSettings,
+  settings: TypingSettings,
   allowMistakes: boolean
 ) {
   for (const char of text) {
@@ -864,7 +864,7 @@ async function typeLiteral(
   }
 }
 
-function charDelay(char: string, settings: DripwriterSettings) {
+function charDelay(char: string, settings: TypingSettings) {
   const baseDelay = 60000 / (settings.wpm * 5);
   const variance = settings.speedVariance / 100;
   const minMultiplier = Math.max(0.12, 1 - variance);
