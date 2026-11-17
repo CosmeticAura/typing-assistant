@@ -1,4 +1,4 @@
-export interface DripwriterSettings {
+export interface TypingSettings {
   text: string;
   wpm: number;
   speedVariance: number;
@@ -22,27 +22,27 @@ export interface TypingStatus {
   resumable?: boolean;
 }
 
-export type DripwriterMessage =
-  | { type: "START_DRIP"; payload: DripwriterSettings }
+export type TypingMessage =
+  | { type: "START_TYPING"; payload: TypingSettings }
   | {
       /**
        * Echoes the popup's current settings. The content script refuses Resume
        * when the text changed, and otherwise continues with these knobs.
        */
-      type: "RESUME_DRIP";
-      payload: { text: string } & Partial<DripwriterSettings>;
+      type: "RESUME_TYPING";
+      payload: { text: string } & Partial<TypingSettings>;
     }
   | { type: "RUN_DIAGNOSTICS" }
-  | { type: "STOP_DRIP" }
+  | { type: "STOP_TYPING" }
   | { type: "GET_STATUS" };
 
-export interface DripwriterResponse {
+export interface TypingResponse {
   ok: boolean;
   status: TypingStatus;
   error?: string;
 }
 
-export const DEFAULT_SETTINGS: DripwriterSettings = {
+export const DEFAULT_SETTINGS: TypingSettings = {
   text: "",
   wpm: 60,
   speedVariance: 30,
