@@ -11,6 +11,8 @@ A browser extension that types your text for you at a human pace. It works in Go
 - While typing, it presses the same shortcuts in Google Docs so the formatting shows up there too.
 - Break length and break frequency follow the length of your text until you move those sliders yourself.
 - Stop at any time and resume from the same spot later.
+- Override keystrokes mode: turn it on under Mode and press Start, or press the Override keybind (Option+Shift+O by default) to switch it on and off. Then mash any keys: each one types the next character, Backspace deletes, and typos and false starts play out one key press at a time.
+- While it types, your other keys, clicks and selections are blocked so nothing can mess up the text.
 
 ## Install
 

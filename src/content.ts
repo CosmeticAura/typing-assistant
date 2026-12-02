@@ -17,11 +17,20 @@ import {
 import { VERSION } from "~/lib/version";
 import { isResumeTextCompatible, normalizeResumeText, settingsForResume } from "~/lib/resume";
 import { parseFormatting } from "~/lib/formatting";
+import { getNearbyTypo } from "~/lib/typos";
 import { selectHarness } from "~/lib/harness/registry";
 import { readEditableContent } from "~/lib/harness/default";
 import { DIAGNOSTIC_METHODS } from "~/lib/harness/docs";
 import type { Harness } from "~/lib/harness/types";
 import { readWordContent } from "~/lib/harness/word";
+import {
+  DEFAULT_HOTKEY,
+  DEFAULT_OVERRIDE_HOTKEY,
+  HOTKEY_STORAGE_KEY,
+  isHotkey,
+  matchesHotkey,
+  OVERRIDE_HOTKEY_STORAGE_KEY
+} from "~/lib/hotkey";
 
 interface RunState {
   cancelled: boolean;
@@ -47,6 +56,12 @@ interface RunState {
   strayChars: number;
   /** Resolves any pending wait() timer immediately so stopTyping doesn't block. */
   cancelWait?: () => void;
+  /** Override keystrokes mode: real key presses not yet turned into characters. */
+  overrideKeys?: boolean;
+  /** Set once a character landed; from then on clicks and selection in the page are blocked. */
+  wrote?: boolean;
+  keyQueue: OverrideKey[];
+  keyWaiter?: (key: OverrideKey | null) => void;
 }
 
 /**
@@ -73,15 +88,6 @@ interface ResumeState {
   harnessId: string;
 }
 
-const keyboardRows = [
-  { keys: "1234567890", offset: 0 },
-  { keys: "qwertyuiop", offset: 0.3 },
-  { keys: "asdfghjkl", offset: 0.8 },
-  { keys: "zxcvbnm", offset: 1.3 },
-  { keys: ",./", offset: 1.8 }
-];
-
-const neighborMap = buildNeighborMap();
 
 let activeRun: RunState | null = null;
 let resumeState: ResumeState | null = null;
@@ -265,7 +271,7 @@ function createRun(
   });
 
   return {
-    run: { cancelled: false, activeTypingMs: 0, strayChars: 0, haltPromise, onSettled },
+    run: { cancelled: false, activeTypingMs: 0, strayChars: 0, keyQueue: [], haltPromise, onSettled },
     resolveHalt
   };
 }
@@ -368,7 +374,8 @@ async function runTyping(
   }
 
   try {
-    await runCountdown(run);
+    // No countdown in override mode: nothing types until you press a key anyway.
+    if (!settings.overrideKeys) await runCountdown(run);
 
     if (run.cancelled || activeRun !== run) {
       // Routed through finalize so a resumed run stopped during the countdown
@@ -378,7 +385,10 @@ async function runTyping(
     }
 
     const harness = selectHarness({
-      onFirstWrite: () => setStatus(true, "Typing..."),
+      onFirstWrite: () => {
+        run.wrote = true;
+        setStatus(true, "Typing...");
+      },
       isCancelled: () => run.cancelled || activeRun !== run,
       betweenDeletes: () => wait(run, randomBetween(35, 85), true)
     });
@@ -401,7 +411,17 @@ async function runTyping(
 
     let stopIndex: number | null = null;
 
-    for (let index = resume ? resume.nextIndex : 0; index < text.length; index += 1) {
+    if (settings.overrideKeys) {
+      run.overrideKeys = true;
+      setStatus(true, "Override on. Click into the page and press any keys to type.");
+    }
+
+    const firstIndex = resume ? resume.nextIndex : 0;
+    // Formatting toggles fire once per index, so retyping after Backspace doesn't flip them back.
+    // shortcut: backspacing across a bold/italic boundary can leave the wrong style; track it per index if that matters.
+    let formattedThrough = firstIndex - 1;
+
+    for (let index = firstIndex; index < text.length; index += 1) {
       if (run.cancelled || activeRun !== run) {
         stopIndex = index;
         break;
@@ -409,7 +429,8 @@ async function runTyping(
 
       const char = text[index];
 
-      if (shouldTakeBreak(run, settings, text, index)) {
+      // Override keystrokes: no breaks; typos and false starts still happen, paced by your key presses.
+      if (!settings.overrideKeys && shouldTakeBreak(run, settings, text, index)) {
         await takeBreak(run, settings);
       }
 
@@ -420,10 +441,17 @@ async function runTyping(
           setStatus(true, `Typing... then deleting "${detourWord}"`);
           // typeLiteral accounts for every temporary char it inserts.
           await typeLiteral(run, harness, detourWord, settings, false);
-          await wait(run, randomBetween(180, 320), true);
-          const deleted = await harness.delete(detourWord.length);
-          run.strayChars = Math.max(0, run.strayChars - deleted);
-          await wait(run, randomBetween(80, 160), true);
+          if (settings.overrideKeys) {
+            // One key press per deleted letter, like holding Backspace yourself.
+            for (let i = 0; i < detourWord.length && (await nextKeyPress(run)); i += 1) {
+              run.strayChars = Math.max(0, run.strayChars - (await harness.delete(1)));
+            }
+          } else {
+            await wait(run, randomBetween(180, 320), true);
+            const deleted = await harness.delete(detourWord.length);
+            run.strayChars = Math.max(0, run.strayChars - deleted);
+            await wait(run, randomBetween(80, 160), true);
+          }
           setStatus(true, "Typing...");
         }
       }
@@ -433,18 +461,45 @@ async function runTyping(
         break;
       }
 
-      for (const kind of toggles.get(index) ?? []) await harness.format?.(kind);
+      if (settings.overrideKeys) {
+        const key = await nextKeyPress(run);
+        if (!key || run.cancelled || activeRun !== run) {
+          stopIndex = index;
+          break;
+        }
+        if (key === "back") {
+          // Backspace removes the last character typed; the next key press types it again.
+          if (index > 0) {
+            index -= await harness.delete(1);
+            haltPoint = index;
+          }
+          index -= 1; // the loop's += 1 lands back on the same position
+          continue;
+        }
+      }
+
+      if (index > formattedThrough) {
+        for (const kind of toggles.get(index) ?? []) await harness.format?.(kind);
+        formattedThrough = index;
+      }
 
       if (shouldMistype(char, settings) && !run.cancelled) {
         const typo = getNearbyTypo(char);
 
         if (typo) {
+          // Override mode: the wrong letter, its deletion and the right letter each take a key press.
           await harness.insert(typo);
           run.strayChars += 1;
-          await wait(run, charDelay(typo, settings) * 0.8, true);
+          if (!(await pace(run, settings, charDelay(typo, settings) * 0.8))) {
+            stopIndex = index;
+            break;
+          }
           const deleted = await harness.delete(1);
           run.strayChars = Math.max(0, run.strayChars - deleted);
-          await wait(run, charDelay(char, settings) * 0.45, true);
+          if (!(await pace(run, settings, charDelay(char, settings) * 0.45))) {
+            stopIndex = index;
+            break;
+          }
         }
       }
 
@@ -454,7 +509,7 @@ async function runTyping(
       }
 
       const consumed = await harness.insert(char, text.slice(index + 1));
-      await wait(run, charDelay(char, settings), true);
+      if (!settings.overrideKeys) await wait(run, charDelay(char, settings), true);
 
       // On builds that reject lone whitespace it was pasted together with the
       // following character(s), which already landed — skip them.
@@ -729,57 +784,13 @@ function normalizeSettings(settings: TypingSettings): TypingSettings {
     breakFrequencySeconds: clamp(Math.round(merged.breakFrequencySeconds), 10, 600),
     breakFrequencyVariance: clamp(Math.round(merged.breakFrequencyVariance), 0, 100),
     breakMinSeconds,
-    breakMaxSeconds
+    breakMaxSeconds,
+    overrideKeys: merged.overrideKeys === true
   };
-}
-
-function buildNeighborMap() {
-  const positions = new Map<string, { row: number; column: number }>();
-
-  keyboardRows.forEach((row, rowIndex) => {
-    [...row.keys].forEach((key, columnIndex) => {
-      positions.set(key, { row: rowIndex, column: row.offset + columnIndex });
-    });
-  });
-
-  const map = new Map<string, string[]>();
-
-  positions.forEach((position, key) => {
-    const neighbors: string[] = [];
-
-    positions.forEach((otherPosition, otherKey) => {
-      if (key === otherKey) {
-        return;
-      }
-
-      const rowDistance = Math.abs(position.row - otherPosition.row);
-      const columnDistance = Math.abs(position.column - otherPosition.column);
-
-      if (rowDistance <= 1 && columnDistance <= 1.2) {
-        neighbors.push(otherKey);
-      }
-    });
-
-    map.set(key, neighbors);
-  });
-
-  return map;
 }
 
 function shouldMistype(char: string, settings: TypingSettings) {
   return /[a-zA-Z,./]/.test(char) && Math.random() < settings.typoRate / 100;
-}
-
-function getNearbyTypo(char: string) {
-  const lowercase = char.toLowerCase();
-  const neighbors = neighborMap.get(lowercase);
-
-  if (!neighbors?.length) {
-    return null;
-  }
-
-  const typo = neighbors[Math.floor(Math.random() * neighbors.length)];
-  return char === lowercase ? typo : typo.toUpperCase();
 }
 
 function shouldTakeBreak(
@@ -842,6 +853,11 @@ async function typeLiteral(
   allowMistakes: boolean
 ) {
   for (const char of text) {
+    // In override mode each character of a false start also waits for a key press (Backspace included).
+    if (settings.overrideKeys && !(await nextKeyPress(run))) {
+      return;
+    }
+
     if (run.cancelled || activeRun !== run) {
       return;
     }
@@ -860,7 +876,7 @@ async function typeLiteral(
 
     await harness.insert(char);
     run.strayChars += 1;
-    await wait(run, charDelay(char, settings), true);
+    if (!settings.overrideKeys) await wait(run, charDelay(char, settings), true);
   }
 }
 
@@ -906,6 +922,32 @@ async function wait(run: RunState, ms: number, countsTowardTyping: boolean) {
   });
 }
 
+type OverrideKey = "type" | "back";
+
+/** Waits for the next key press in override mode, otherwise for `ms`. False once the run was stopped. */
+async function pace(run: RunState, settings: TypingSettings, ms: number): Promise<boolean> {
+  if (settings.overrideKeys) return (await nextKeyPress(run)) !== null;
+  await wait(run, ms, true);
+  return !run.cancelled && activeRun === run;
+}
+
+/** Resolves with the next real key press (or one already queued), or null right away on Stop. */
+function nextKeyPress(run: RunState): Promise<OverrideKey | null> {
+  if (run.cancelled || activeRun !== run) return Promise.resolve(null);
+  const queued = run.keyQueue.shift();
+  if (queued) return Promise.resolve(queued);
+
+  return new Promise((resolve) => {
+    const done = (key: OverrideKey | null) => {
+      run.keyWaiter = undefined;
+      run.cancelWait = undefined;
+      resolve(key);
+    };
+    run.keyWaiter = done;
+    run.cancelWait = () => done(null);
+  });
+}
+
 function randomBetween(min: number, max: number) {
   return min + Math.random() * (max - min);
 }
@@ -913,3 +955,102 @@ function randomBetween(min: number, max: number) {
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max);
 }
+
+// ---- Keybinds: start/stop typing, and override keystrokes on/off, without opening the popup ----
+
+let hotkey = DEFAULT_HOTKEY;
+let overrideHotkey = DEFAULT_OVERRIDE_HOTKEY;
+void chrome.storage.local
+  .get([HOTKEY_STORAGE_KEY, OVERRIDE_HOTKEY_STORAGE_KEY])
+  .then((r) => {
+    if (isHotkey(r[HOTKEY_STORAGE_KEY])) hotkey = r[HOTKEY_STORAGE_KEY];
+    if (isHotkey(r[OVERRIDE_HOTKEY_STORAGE_KEY])) overrideHotkey = r[OVERRIDE_HOTKEY_STORAGE_KEY];
+  })
+  .catch(() => {});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  const next = changes[HOTKEY_STORAGE_KEY]?.newValue;
+  if (isHotkey(next)) hotkey = next;
+  const nextOverride = changes[OVERRIDE_HOTKEY_STORAGE_KEY]?.newValue;
+  if (isHotkey(nextOverride)) overrideHotkey = nextOverride;
+});
+
+// Lone modifiers can't change the page, so they pass even mid-run (they're half of every keybind).
+const LONE_MODIFIER = /^(Shift|Control|Alt|Meta|CapsLock|Fn)$/;
+// In override mode these are swallowed but type nothing: they would move the caret or select.
+const OVERRIDE_NO_OP = /^(Escape|Arrow\w+|Home|End|PageUp|PageDown|F\d+|Insert|ContextMenu|Unidentified|Dead)$/;
+
+function onHotkey(e: KeyboardEvent) {
+  // isTrusted skips the keys this extension types itself.
+  if (!e.isTrusted) return;
+
+  const override = matchesHotkey(e, overrideHotkey);
+  if (override || matchesHotkey(e, hotkey)) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!e.repeat) {
+      void chrome.runtime.sendMessage({ type: "HOTKEY", override } satisfies FrameMessage).catch(() => {});
+    }
+    return;
+  }
+
+  // While typing, no real key reaches the page: a stray key, shortcut, paste or selection would corrupt the text.
+  const run = activeRun;
+  if (!run || LONE_MODIFIER.test(e.key)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+
+  // Override keystrokes: each plain key types the next character; Backspace deletes the last one.
+  if (!run.overrideKeys || e.metaKey || e.ctrlKey || e.altKey || OVERRIDE_NO_OP.test(e.key)) return;
+  const key: OverrideKey = e.key === "Backspace" ? "back" : "type";
+  if (run.keyWaiter) run.keyWaiter(key);
+  else run.keyQueue.push(key);
+}
+
+// Also swallow the matching keypress/keyup, which some editors type from instead of keydown.
+function onKeyFollowUp(e: KeyboardEvent) {
+  if (!e.isTrusted || !activeRun || LONE_MODIFIER.test(e.key)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}
+
+// Once text is landing, clicks, selection, drag, paste and cut would move the caret or replace text.
+// Before the first character they still work, so you can click where the text should go.
+const BLOCKED_MOUSE_EVENTS = [
+  "pointerdown", "mousedown", "mouseup", "click", "dblclick", "auxclick",
+  "contextmenu", "selectstart", "dragstart", "drop", "paste", "cut"
+];
+function onInterference(e: Event) {
+  if (!e.isTrusted || !activeRun?.wrote) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}
+
+function guard(target: Window | Document) {
+  target.addEventListener("keydown", onHotkey as EventListener, true);
+  target.addEventListener("keypress", onKeyFollowUp as EventListener, true);
+  target.addEventListener("keyup", onKeyFollowUp as EventListener, true);
+  for (const type of BLOCKED_MOUSE_EVENTS) target.addEventListener(type, onInterference, true);
+}
+
+guard(window);
+
+// Google Docs takes keys in a same-origin inner frame that content scripts don't run in,
+// so hook same-origin frames from here. The service worker drops a second press within
+// 400 ms in case a frame is also hooked by its own content script.
+const hookedDocs = new WeakSet<Document>();
+function hookFrames() {
+  for (const frame of document.querySelectorAll("iframe")) {
+    try {
+      const doc = frame.contentDocument;
+      if (doc && !hookedDocs.has(doc)) {
+        hookedDocs.add(doc);
+        guard(doc);
+      }
+    } catch {
+      // Cross-origin frame: its own content script handles it.
+    }
+  }
+}
+setInterval(hookFrames, 1000);
+hookFrames();
