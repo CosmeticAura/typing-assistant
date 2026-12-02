@@ -1,14 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <rect width="512" height="512" rx="115" fill="#0A84FF"/>
-  <g transform="translate(0,-14)">
-    <!-- A page whose bottom edge drips ink: the drip is the writer. -->
-    <path fill="#FFFFFF" d="M140 82 H312 L372 142 V330 C372 342 364 348 352 348 H306
-      C286 348 284 374 256 374 C228 374 226 348 206 348 H160 C148 348 140 342 140 330 Z"/>
-    <path fill="#FFFFFF" d="M256 392 C256 392 226 430 226 448 A30 30 0 0 0 286 448 C286 430 256 392 256 392 Z"/>
-    <path fill="#B9D9FF" d="M312 82 V142 H372 Z"/>
-    <rect x="172" y="176" width="168" height="20" rx="10" fill="#C7D3E3"/>
-    <rect x="172" y="220" width="168" height="20" rx="10" fill="#C7D3E3"/>
-    <rect x="172" y="264" width="88" height="20" rx="10" fill="#C7D3E3"/>
-    <rect x="274" y="252" width="12" height="44" rx="3" fill="#0A84FF"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <path d="M36 8H80L100 28V86a6 6 0 0 1-6 6H36a6 6 0 0 1-6-6V14a6 6 0 0 1 6-6Z" fill="#1A8CFF"/>
+  <path d="M80 8V24a4 4 0 0 0 4 4H100Z" fill="#8CC8FF"/>
+  <rect x="42" y="40" width="46" height="7" rx="3.5" fill="#fff"/>
+  <rect x="42" y="54" width="46" height="7" rx="3.5" fill="#fff"/>
+  <rect x="42" y="68" width="28" height="7" rx="3.5" fill="#fff"/>
+  <path d="M65 97C65 97 54 109 54 115.5a11 11 0 0 0 22 0C76 109 65 97 65 97Z" fill="#1A8CFF"/>
 </svg>

@@ -8,6 +8,8 @@ export interface TypingSettings {
   breakFrequencyVariance: number;
   breakMinSeconds: number;
   breakMaxSeconds: number;
+  /** Override keystrokes: each key you press types the next character of the text instead. */
+  overrideKeys: boolean;
 }
 
 export interface TypingStatus {
@@ -51,7 +53,8 @@ export const DEFAULT_SETTINGS: TypingSettings = {
   breakFrequencySeconds: 55,
   breakFrequencyVariance: 30,
   breakMinSeconds: 3,
-  breakMaxSeconds: 15
+  breakMaxSeconds: 15,
+  overrideKeys: false
 };
 
 // ---- Frame targeting (background service worker) ----
@@ -63,7 +66,9 @@ export const DEFAULT_SETTINGS: TypingSettings = {
  */
 export type FrameMessage =
   | { type: "EDITABLE_FOCUSED" }
-  | { type: "GET_TARGET_FRAME"; tabId: number };
+  | { type: "GET_TARGET_FRAME"; tabId: number }
+  /** A keybind was pressed in this tab: start, resume or stop typing. `override` forces override keystrokes on. */
+  | { type: "HOTKEY"; override?: boolean };
 
 export interface TargetFrameResponse {
   frameId: number | null;

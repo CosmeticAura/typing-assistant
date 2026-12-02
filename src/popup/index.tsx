@@ -11,6 +11,20 @@ import {
 import "./popup.css";
 import { VERSION_TAG } from "~/lib/version";
 import { editorToMarked, htmlToMarked, markedToHtml, type FormatKind } from "~/lib/formatting";
+import {
+  DEFAULT_HOTKEY,
+  DEFAULT_OVERRIDE_HOTKEY,
+  HOTKEY_STORAGE_KEY,
+  OVERRIDE_HOTKEY_STORAGE_KEY,
+  hasModifier,
+  hotkeyFromEvent,
+  hotkeyLabel,
+  isHotkey,
+  type Hotkey
+} from "~/lib/hotkey";
+
+// Light mode only. Set before the first render so the popup never flashes dark.
+document.body.dataset.theme = "light";
 
 const FORMAT_KEYS: Record<string, FormatKind> = { b: "bold", i: "italic", u: "underline" };
 const FORMATS = ["bold", "italic", "underline"] as const;
@@ -25,7 +39,6 @@ function stateForStatus(status: TypingStatus, settled: StatusState): StatusState
 
 const TITLE = "Typing Assistant";
 const TITLE_SPLIT = 6;
-const THEME_KEY = "typingAssistantTheme";
 
 const AUTO_KEYS = ["breakFrequencySeconds", "breakMaxSeconds"] as const;
 type AutoKey = (typeof AUTO_KEYS)[number];
@@ -107,23 +120,85 @@ function MixRow({ id, label, unit, min, max, step = 1, value, onChange, autoConf
   );
 }
 
-const STORAGE_KEY = "typingAssistantSettings";
-// Keys from before the rename. Read once, copied to the new keys, then removed.
-const OLD_KEYS = { [STORAGE_KEY]: "dripwriterSettings", [THEME_KEY]: "dripwriterTheme" };
+const IS_MAC = /Mac/i.test(navigator.platform);
 
-async function migrateOldKeys() {
-  const old = await chrome.storage.local.get([...Object.keys(OLD_KEYS), ...Object.values(OLD_KEYS)]);
-  // A value already under the new key is newer, so it wins.
-  const moved = Object.fromEntries(
-    Object.entries(OLD_KEYS)
-      .filter(([to, from]) => old[from] !== undefined && old[to] === undefined)
-      .map(([to, from]) => [to, old[from]])
+/** Shows a keybind. Change records the next combo pressed, and Esc (or Save) keeps it. */
+function KeybindRow({
+  storageKey,
+  fallback,
+  label,
+  idleHint
+}: {
+  storageKey: string;
+  fallback: Hotkey;
+  label: string;
+  idleHint: string;
+}) {
+  const [saved, setSaved] = useState<Hotkey>(fallback);
+  const [recording, setRecording] = useState(false);
+  const [draft, setDraft] = useState<Hotkey | null>(null);
+  const [hint, setHint] = useState("");
+
+  useEffect(() => {
+    chrome.storage.local
+      .get(storageKey)
+      .then((r) => {
+        if (isHotkey(r[storageKey])) setSaved(r[storageKey]);
+      })
+      .catch(() => {});
+  }, [storageKey]);
+
+  const finish = useCallback(() => {
+    if (draft) {
+      void chrome.storage.local.set({ [storageKey]: draft }).catch(() => {});
+      setSaved(draft);
+    }
+    setDraft(null);
+    setHint("");
+    setRecording(false);
+  }, [draft, storageKey]);
+
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (e: KeyboardEvent) => {
+      // Capture phase, so the editor's own shortcuts (Cmd+B and friends) never see these keys.
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") return finish();
+      const next = hotkeyFromEvent(e);
+      if (["Shift", "Alt", "Control", "Meta"].includes(e.key)) {
+        return setHint(hotkeyLabel({ ...next, code: "" }, IS_MAC) || "Press keys…");
+      }
+      if (!hasModifier(next)) return setHint(`Add Ctrl, Option or Cmd to ${hotkeyLabel(next, IS_MAC)}`);
+      setDraft(next);
+      setHint("");
+    };
+    addEventListener("keydown", onKey, true);
+    return () => removeEventListener("keydown", onKey, true);
+  }, [recording, finish]);
+
+  const shown = recording ? (draft ? hotkeyLabel(draft, IS_MAC) : "Press keys…") : hotkeyLabel(saved, IS_MAC);
+  const help = recording
+    ? hint || (draft ? "Press Esc to save" : "Press your new shortcut, then Esc")
+    : idleHint;
+
+  return (
+    <section className={recording ? "keybind is-rec" : "keybind"} aria-label={label}>
+      <span className="keybind__label">{label}</span>
+      <kbd>{shown}</kbd>
+      <span className="keybind__hint" aria-live="polite">{help}</span>
+      <button
+        type="button"
+        className="keybind__btn"
+        onClick={() => (recording ? finish() : (setDraft(null), setHint(""), setRecording(true)))}
+      >
+        {recording ? "Save" : "Change"}
+      </button>
+    </section>
   );
-  if (!Object.values(OLD_KEYS).some((from) => old[from] !== undefined)) return;
-  if (Object.keys(moved).length) await chrome.storage.local.set(moved);
-  await chrome.storage.local.remove(Object.values(OLD_KEYS));
 }
-const migrated = migrateOldKeys().catch(() => undefined);
+
+const STORAGE_KEY = "typingAssistantSettings";
 
 export default function Popup() {
   const [settings, setSettings] = useState<TypingSettings>(DEFAULT_SETTINGS);
@@ -132,10 +207,8 @@ export default function Popup() {
   );
   const [statusState, setStatusState] = useState<StatusState>("idle");
   const [resumable, setResumable] = useState(false);
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [titleLen, setTitleLen] = useState(TITLE.length);
   const loaded = useRef(false);
-  const themeLoaded = useRef(false);
   // Sliders the user dragged this session. Those stop following the text.
   const [manual, setManual] = useState<Set<AutoKey>>(new Set());
   // Set by a paste that replaces all the text. New text starts over, so the pins go.
@@ -152,7 +225,6 @@ export default function Popup() {
     let cancelled = false;
 
     (async () => {
-      await migrated;
       const stored = (await chrome.storage.local.get({ [STORAGE_KEY]: DEFAULT_SETTINGS })) as Record<
         string,
         Partial<TypingSettings> | undefined
@@ -188,19 +260,6 @@ export default function Popup() {
     if (!loaded.current) return;
     void chrome.storage.local.set({ [STORAGE_KEY]: settings });
   }, [settings]);
-
-  useEffect(() => {
-    migrated.then(() => chrome.storage.local.get({ [THEME_KEY]: "dark" })).then(r => {
-      setTheme((r[THEME_KEY] as "dark" | "light") || "dark");
-      themeLoaded.current = true;
-    });
-  }, []);
-
-  useEffect(() => {
-    document.body.dataset.theme = theme;
-    if (!themeLoaded.current) return;
-    void chrome.storage.local.set({ [THEME_KEY]: theme });
-  }, [theme]);
 
   useEffect(() => {
     chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
@@ -429,14 +488,6 @@ export default function Popup() {
           {titleLen > TITLE_SPLIT ? <em>{TITLE.slice(TITLE_SPLIT, titleLen)}</em> : null}
           {titleLen < TITLE.length && <span className="title-cursor" />}
         </h1>
-        <button
-          type="button"
-          className="theme-toggle"
-          onClick={() => setTheme(t => t === "dark" ? "light" : "dark")}
-          aria-label="Toggle theme"
-        >
-          {theme === "dark" ? "☀️" : "🌙"}
-        </button>
         <ol className="subcopy">
           <li>Paste text</li>
           <li>Click where you want to type</li>
@@ -448,6 +499,19 @@ export default function Popup() {
       <section className="status" data-state={statusState}>
         {statusDetail}
       </section>
+
+      <KeybindRow
+        storageKey={HOTKEY_STORAGE_KEY}
+        fallback={DEFAULT_HOTKEY}
+        label="Keybind"
+        idleHint="Starts or stops typing, popup closed"
+      />
+      <KeybindRow
+        storageKey={OVERRIDE_HOTKEY_STORAGE_KEY}
+        fallback={DEFAULT_OVERRIDE_HOTKEY}
+        label="Override"
+        idleHint="Turns override keystrokes on or off"
+      />
 
       <form className="panel" onSubmit={onStart}>
         <div className="text-block">
@@ -542,6 +606,20 @@ export default function Popup() {
             <div className="mix-group-hd">Natural Mistakes</div>
             <MixRow id="typo" label="Typos"        unit="%" min={0} max={25} value={settings.typoRate}   onChange={v => update("typoRate", v)} />
             <MixRow id="fs"   label="False starts" unit="%" min={0} max={20} value={settings.detourRate} onChange={v => update("detourRate", v)} />
+          </div>
+
+          {/* Mode */}
+          <div className="mix-group">
+            <div className="mix-group-hd">Mode</div>
+            <label className="mix-row mix-toggle">
+              <span className="mr-label">Override keystrokes</span>
+              <span className="mix-toggle__hint">Any key types the next character. Backspace deletes. Or press the Override keybind.</span>
+              <input
+                type="checkbox"
+                checked={settings.overrideKeys}
+                onChange={(e) => update("overrideKeys", e.target.checked)}
+              />
+            </label>
           </div>
 
         </div>
