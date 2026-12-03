@@ -16,7 +16,7 @@ import {
 } from "./types";
 import { VERSION } from "~/lib/version";
 import { endsWithTypedText, isResumeTextCompatible, normalizeResumeText, settingsForResume } from "~/lib/resume";
-import { parseFormatting } from "~/lib/formatting";
+import { parseFormatting, type FormatKind } from "~/lib/formatting";
 import { getNearbyTypo } from "~/lib/typos";
 import { selectHarness } from "~/lib/harness/registry";
 import { readEditableContent } from "~/lib/harness/default";
@@ -86,6 +86,8 @@ interface ResumeState {
   strayChars: number;
   /** Harness id at capture time; Resume refuses to continue under another. */
   harnessId: string;
+  /** Where the run began (the Start at slider), so only text[startIndex, nextIndex) is ours. */
+  startIndex: number;
 }
 
 
@@ -102,7 +104,8 @@ const TYPING_MESSAGE_TYPES = new Set([
   "STOP_TYPING",
   "RESUME_TYPING",
   "RUN_DIAGNOSTICS",
-  "START_TYPING"
+  "START_TYPING",
+  "RESTART_TYPING"
 ]);
 
 function isTypingMessage(message: unknown): message is TypingMessage {
@@ -182,7 +185,15 @@ async function handleMessage(message: TypingMessage): Promise<TypingResponse> {
       if (!message.payload || typeof message.payload.text !== "string") {
         return { ok: false, status: getStatus(), error: "Missing settings." };
       }
-      const result = startTyping(message.payload);
+      const result = startTyping(message.payload, undefined, message.payload.startAt);
+      return { ok: result.ok, status: result.status, error: result.error };
+    }
+
+    case "RESTART_TYPING": {
+      if (!message.payload || typeof message.payload.text !== "string") {
+        return { ok: false, status: getStatus(), error: "Missing settings." };
+      }
+      const result = await restartTyping(message.payload);
       return { ok: result.ok, status: result.status, error: result.error };
     }
 
@@ -193,7 +204,9 @@ async function handleMessage(message: TypingMessage): Promise<TypingResponse> {
 
 function startTyping(
   settings: TypingSettings,
-  onSettled?: (result: { ok: boolean; error?: string }) => void
+  onSettled?: (result: { ok: boolean; error?: string }) => void,
+  startAt = 0,
+  erase: ResumeState | null = null
 ): { ok: boolean; status: TypingStatus; error?: string } {
   if (!settings.text.trim()) {
     setStatus(false, "Add some text first.");
@@ -211,11 +224,23 @@ function startTyping(
   acquireWakeLock();
   setStatus(true, "Starting to type in 3...");
 
-  void runTyping(run, normalizeSettings(settings))
+  void runTyping(run, normalizeSettings(settings), null, Number(startAt) || 0, erase)
     .finally(() => resolveHalt())
     .catch(() => {});
 
   return { ok: true, status: currentStatus };
+}
+
+/**
+ * Restart: stop the run (its unwind saves how far it got), then a new run deletes
+ * that run's text before typing again. With nothing saved, or different text, it is a plain Start.
+ */
+async function restartTyping(
+  payload: TypingSettings & { startAt?: number }
+): Promise<{ ok: boolean; status: TypingStatus; error?: string }> {
+  await stopTyping();
+  const saved = resumeState && isResumeTextCompatible(payload.text, resumeState.settings.text) ? resumeState : null;
+  return startTyping(payload, undefined, payload.startAt, saved);
 }
 
 /**
@@ -358,19 +383,26 @@ function stopRun(detail?: string, supersede = false) {
 async function runTyping(
   run: RunState,
   settings: TypingSettings,
-  resume: ResumeState | null = null
+  resume: ResumeState | null = null,
+  startAt = 0,
+  erase: ResumeState | null = null
 ) {
+  // Where this run's text begins; a resume keeps its original run's start.
+  let startIndex = resume ? resume.startIndex : Math.max(0, Math.floor(startAt));
   // First position NOT yet provably committed. Everything the loop verifies
   // moves it forward, so every exit path — including a failure thrown out of an
   // in-flight mutation — can snapshot a consistent resume point.
-  let haltPoint = resume ? resume.nextIndex : 0;
+  let haltPoint = resume ? resume.nextIndex : startIndex;
   let harnessId = resume ? resume.harnessId : "default";
+  const halt = (at: number) => finalizeHaltedRun(run, settings, resume, harnessId, at, startIndex);
 
   // A resumed run inherits the saved run's un-corrected strays: they are still
   // sitting in the editor until prepareResume deletes them, so a Stop that
   // lands before or during cleanup must carry them into the new saved state.
-  if (resume) {
-    run.strayChars = resume.strayChars;
+  // A restart inherits them the same way, before erasing the old run's text.
+  const previous = resume ?? erase;
+  if (previous) {
+    run.strayChars = previous.strayChars;
   }
 
   try {
@@ -380,7 +412,7 @@ async function runTyping(
     if (run.cancelled || activeRun !== run) {
       // Routed through finalize so a resumed run stopped during the countdown
       // keeps its saved point (and strays) alive instead of losing them.
-      await finalizeHaltedRun(run, settings, resume, harnessId, haltPoint);
+      await halt(haltPoint);
       return;
     }
 
@@ -401,10 +433,28 @@ async function runTyping(
     // Markers like **bold** are pressed as shortcuts, not typed. Resume indexes count the typed text.
     const { plain: text, toggles } = parseFormatting(normalizeResumeText(settings.text));
 
+    if (!resume) {
+      startIndex = Math.min(startIndex, text.length);
+      haltPoint = startIndex;
+    }
+
     if (resume) {
       await prepareResume(run, harness, text, resume);
       if (run.cancelled || activeRun !== run) {
-        await finalizeHaltedRun(run, settings, resume, harnessId, haltPoint);
+        await halt(haltPoint);
+        return;
+      }
+    }
+
+    if (erase) {
+      // Same checks as Resume (strays deleted, editor still ends with our text), then remove that text.
+      await prepareResume(run, harness, text, erase);
+      setStatus(true, "Erasing the last run...");
+      const toErase = erase.nextIndex - erase.startIndex;
+      const erased = await harness.delete(toErase);
+      if (erased < toErase || run.cancelled || activeRun !== run) {
+        // Part of the old text is gone, so no saved point matches the editor any more.
+        await finalizeHaltedRun(run, settings, null, harnessId, startIndex, startIndex);
         return;
       }
     }
@@ -416,7 +466,14 @@ async function runTyping(
       setStatus(true, "Override on. Click into the page and press any keys to type.");
     }
 
-    const firstIndex = resume ? resume.nextIndex : 0;
+    const firstIndex = resume ? resume.nextIndex : startIndex;
+
+    // Starting mid-text: switch on any formatting that is open at that point (assumes the caret starts plain).
+    if (!resume && firstIndex > 0) {
+      const open = new Map<string, number>();
+      for (const [i, kinds] of toggles) if (i < firstIndex) for (const k of kinds) open.set(k, (open.get(k) ?? 0) + 1);
+      for (const [kind, n] of open) if (n % 2 === 1) await harness.format?.(kind as FormatKind);
+    }
     // Formatting toggles fire once per index, so retyping after Backspace doesn't flip them back.
     // shortcut: backspacing across a bold/italic boundary can leave the wrong style; track it per index if that matters.
     let formattedThrough = firstIndex - 1;
@@ -526,7 +583,7 @@ async function runTyping(
     }
 
     if (stopIndex !== null) {
-      await finalizeHaltedRun(run, settings, resume, harnessId, stopIndex);
+      await halt(stopIndex);
       return;
     }
 
@@ -545,7 +602,7 @@ async function runTyping(
     if (cancelled) {
       // Stop or supersession raced a failing mutation; the loop index above is
       // still authoritative for what had verified before it.
-      await finalizeHaltedRun(run, settings, resume, harnessId, haltPoint);
+      await halt(haltPoint);
       return;
     }
 
@@ -579,7 +636,8 @@ async function finalizeHaltedRun(
   settings: TypingSettings,
   resume: ResumeState | null,
   harnessId: string,
-  nextIndex: number
+  nextIndex: number,
+  startIndex: number
 ): Promise<void> {
   // A superseded run (a newer Start/Resume/diagnostics took over) owns nothing:
   // its successor is live and already set the status it wants.
@@ -591,16 +649,17 @@ async function finalizeHaltedRun(
   activeRun = null;
   releaseWakeLock();
 
-  if (nextIndex > 0) {
+  if (nextIndex > startIndex) {
     resumeState = {
       settings: { ...settings, text: normalizeResumeText(settings.text) },
       nextIndex,
       strayChars: run.strayChars,
-      harnessId
+      harnessId,
+      startIndex
     };
     currentStatus = {
       running: false,
-      detail: joinResumeDetail(nextIndex, run.strayChars),
+      detail: joinResumeDetail(nextIndex - startIndex, run.strayChars),
       resumable: true
     };
   } else if (resume) {
@@ -648,13 +707,13 @@ async function prepareResume(
     run.strayChars = Math.max(0, run.strayChars - deleted);
   }
 
-  if (resume.nextIndex > 0 && (harness.id === "default" || harness.id === "word-online")) {
+  if (resume.nextIndex > resume.startIndex && (harness.id === "default" || harness.id === "word-online")) {
     const target = harness.ensureTarget();
     const current =
       harness.id === "word-online"
         ? readWordContent(target.element)
         : readEditableContent(target.element);
-    const expected = text.slice(0, resume.nextIndex);
+    const expected = text.slice(resume.startIndex, resume.nextIndex);
 
     if (!endsWithTypedText(current, expected)) {
       throw new Error("The text changed since the run was stopped. Press Start to retype it.");

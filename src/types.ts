@@ -25,7 +25,10 @@ export interface TypingStatus {
 }
 
 export type TypingMessage =
-  | { type: "START_TYPING"; payload: TypingSettings }
+  /** startAt: index into the typed text (formatting markers removed) to begin from. */
+  | { type: "START_TYPING"; payload: TypingSettings & { startAt?: number } }
+  /** Stops any run, erases what that run typed, then starts again from startAt. */
+  | { type: "RESTART_TYPING"; payload: TypingSettings & { startAt?: number } }
   | {
       /**
        * Echoes the popup's current settings. The content script refuses Resume
