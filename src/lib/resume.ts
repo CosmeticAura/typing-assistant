@@ -31,3 +31,13 @@ export function settingsForResume(
     text: normalizeResumeText(saved.text)
   };
 }
+
+/**
+ * Resume's "is the editor still where we left it" check. Editors store a typed
+ * newline or space in different forms (a <div>, <br>, nbsp, or a space in a
+ * single-line field), so only the visible characters are compared.
+ */
+export function endsWithTypedText(current: string, expected: string): boolean {
+  const visible = (s: string) => s.replace(/\s/g, "");
+  return visible(current).endsWith(visible(expected));
+}

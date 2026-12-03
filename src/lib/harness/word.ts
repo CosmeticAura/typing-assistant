@@ -16,6 +16,7 @@ import {
   waitForChange
 } from "../insertion.ts";
 import type { EditableTarget, Harness, HarnessDeps } from "./types.ts";
+import { readForChange } from "./default.ts";
 
 type WordMethod = MutationMethod<EditableTarget>;
 
@@ -136,7 +137,7 @@ async function attemptMutation(
   target: EditableTarget,
   text: string
 ): Promise<boolean> {
-  const before = readWordContent(target.element);
+  const before = readForChange(target.element);
 
   try {
     method.apply(target, text);
@@ -145,7 +146,7 @@ async function attemptMutation(
   }
 
   return waitForChange({
-    read: () => readWordContent(target.element),
+    read: () => readForChange(target.element),
     before,
     timeoutMs: 250,
     now: () => performance.now(),

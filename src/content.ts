@@ -15,7 +15,7 @@ import {
   type TypingStatus
 } from "./types";
 import { VERSION } from "~/lib/version";
-import { isResumeTextCompatible, normalizeResumeText, settingsForResume } from "~/lib/resume";
+import { endsWithTypedText, isResumeTextCompatible, normalizeResumeText, settingsForResume } from "~/lib/resume";
 import { parseFormatting } from "~/lib/formatting";
 import { getNearbyTypo } from "~/lib/typos";
 import { selectHarness } from "~/lib/harness/registry";
@@ -656,7 +656,7 @@ async function prepareResume(
         : readEditableContent(target.element);
     const expected = text.slice(0, resume.nextIndex);
 
-    if (!current.endsWith(expected)) {
+    if (!endsWithTypedText(current, expected)) {
       throw new Error("The text changed since the run was stopped. Press Start to retype it.");
     }
   }

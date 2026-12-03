@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  endsWithTypedText,
   isResumeTextCompatible,
   normalizeResumeText,
   settingsForResume
@@ -65,5 +66,16 @@ describe("settingsForResume", () => {
     const live = settingsForResume(SAVED, { ...SAVED, text: "nope", wpm: 40 });
     assert.equal(live.text, SAVED.text);
     assert.equal(live.wpm, 40);
+  });
+});
+
+describe("endsWithTypedText", () => {
+  it("matches when the editor stored a newline as a block, nbsp or space", () => {
+    assert.equal(endsWithTypedText("intro\nhello\n\nworld", "hello\nworld"), true);
+    assert.equal(endsWithTypedText("one line two", "one line\ntwo"), true);
+    assert.equal(endsWithTypedText("a\u00a0b", "a b"), true);
+  });
+  it("still refuses when a visible character changed", () => {
+    assert.equal(endsWithTypedText("hello warld", "hello world"), false);
   });
 });
