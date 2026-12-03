@@ -1,4 +1,4 @@
-import { selectTargetFrame, type FrameFocus } from "~/lib/frame-select";
+import { selectTargetFrame } from "~/lib/frame-select";
 import { DEFAULT_SETTINGS, type FrameMessage, type TargetFrameResponse, type TypingMessage, type TypingResponse, type TypingSettings } from "~/types";
 
 /**
@@ -10,8 +10,16 @@ import { DEFAULT_SETTINGS, type FrameMessage, type TargetFrameResponse, type Typ
  * clicked into, even when it lives in a cross-origin iframe.
  */
 
-// tabId -> (frameId -> last editable-focus timestamp)
-const focusByTab = new Map<number, Map<number, number>>();
+// Which frame in each tab last focused an editable: "focus:<tabId>" -> { frameId: timestamp }.
+// Kept in storage.session, because the browser shuts this worker down after ~30 s idle and
+// an in-memory map was lost (the popup then said "Click into a text box" and hid Stop).
+const focusKey = (tabId: number) => `focus:${tabId}`;
+
+async function targetFrame(tabId: number): Promise<number | null> {
+  const frames = ((await chrome.storage.session.get(focusKey(tabId)))[focusKey(tabId)] ?? {}) as Record<string, number>;
+  return selectTargetFrame(Object.entries(frames).map(([frameId, ts]) => ({ frameId: Number(frameId), ts })));
+}
+
 let lastHotkey = 0;
 
 chrome.runtime.onMessage.addListener((message: FrameMessage, sender, sendResponse) => {
@@ -24,9 +32,10 @@ chrome.runtime.onMessage.addListener((message: FrameMessage, sender, sendRespons
     if (tabId == null || sender.frameId == null) {
       return;
     }
-    const frames = focusByTab.get(tabId) ?? new Map<number, number>();
-    frames.set(sender.frameId, Date.now());
-    focusByTab.set(tabId, frames);
+    const frameId = sender.frameId;
+    void chrome.storage.session.get(focusKey(tabId)).then((r) =>
+      chrome.storage.session.set({ [focusKey(tabId)]: { ...(r[focusKey(tabId)] as Record<string, number> | undefined), [frameId]: Date.now() } })
+    ).catch(() => {});
     return;
   }
 
@@ -39,18 +48,15 @@ chrome.runtime.onMessage.addListener((message: FrameMessage, sender, sendRespons
   }
 
   if (message.type === "GET_TARGET_FRAME") {
-    const frames = focusByTab.get(message.tabId);
-    const focuses: FrameFocus[] = frames
-      ? [...frames].map(([frameId, ts]) => ({ frameId, ts }))
-      : [];
-    const response: TargetFrameResponse = { frameId: selectTargetFrame(focuses) };
-    sendResponse(response);
-    return;
+    void targetFrame(message.tabId)
+      .then((frameId) => sendResponse({ frameId } satisfies TargetFrameResponse))
+      .catch(() => sendResponse({ frameId: null } satisfies TargetFrameResponse));
+    return true;
   }
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  focusByTab.delete(tabId);
+  void chrome.storage.session.remove(focusKey(tabId)).catch(() => {});
 });
 
 // A same-tab navigation destroys every frame we had recorded, so drop the tab's
@@ -60,7 +66,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // permission (only url/title/favIconUrl do), so this stays permission-free.
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === "loading") {
-    focusByTab.delete(tabId);
+    void chrome.storage.session.remove(focusKey(tabId)).catch(() => {});
   }
 });
 
@@ -79,10 +85,7 @@ async function toggleFromHotkey(override: boolean) {
   if (tab?.id == null) return;
   const tabId = tab.id;
   // Docs is driven from the top frame, which reaches into the editor frame itself. Same rule as the popup.
-  const frames = focusByTab.get(tabId);
-  const frameId = tab.url?.startsWith("https://docs.google.com/document/")
-    ? 0
-    : (selectTargetFrame(frames ? [...frames].map(([frameId, ts]) => ({ frameId, ts })) : []) ?? 0);
+  const frameId = tab.url?.startsWith("https://docs.google.com/document/") ? 0 : ((await targetFrame(tabId)) ?? 0);
   const send = (m: TypingMessage) =>
     (chrome.tabs.sendMessage(tabId, m, { frameId }) as Promise<TypingResponse | undefined>).catch(() => undefined);
 

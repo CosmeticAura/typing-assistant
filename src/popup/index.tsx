@@ -200,6 +200,26 @@ function KeybindRow({
 
 const STORAGE_KEY = "typingAssistantSettings";
 
+/** Where each word starts in the page editor, in the same order as the words of the typed text. */
+function domWordStarts(root: HTMLElement): [Text, number][] {
+  const starts: [Text, number][] = [];
+  let afterSpace = true;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node instanceof Text) {
+      const text = node.data;
+      for (let i = 0; i < text.length; i += 1) {
+        const space = /\s/.test(text[i]);
+        if (!space && afterSpace) starts.push([node, i]);
+        afterSpace = space;
+      }
+    } else if (/^(BR|DIV|P|LI)$/.test((node as Element).tagName)) {
+      afterSpace = true; // a new line, even with no space character
+    }
+  }
+  return starts;
+}
+
 export default function Popup() {
   const [settings, setSettings] = useState<TypingSettings>(DEFAULT_SETTINGS);
   const [statusDetail, setStatusDetail] = useState<string>(
@@ -226,6 +246,18 @@ export default function Popup() {
   const wordStarts = [...plain.matchAll(/\S+/g)].map((m) => m.index ?? 0);
   const startWordShown = Math.min(startWord, Math.max(1, wordStarts.length));
   const startAt = wordStarts[startWordShown - 1] ?? 0;
+  const scrollToStart = useRef(false);
+  const firstLine = plain.slice(startAt).split("\n")[0];
+  const preview = firstLine.length > 40 ? `${firstLine.slice(0, 40)}…` : firstLine;
+
+  // Rough finish time: characters at the set speed, plus the average break.
+  const typingSec = ((plain.length - startAt) * 60) / (settings.wpm * 5);
+  const breakSec = Math.floor(typingSec / settings.breakFrequencySeconds) * ((settings.breakMinSeconds + settings.breakMaxSeconds) / 2);
+  const minutes = Math.round((typingSec + breakSec) / 60);
+  const words = wordStarts.length - (startWordShown - 1);
+  const estimate = settings.overrideKeys
+    ? `${words} words to type, at your own pace`
+    : `${words} words, about ${minutes < 1 ? "1 min" : `${minutes} min`} at ${settings.wpm} wpm`;
 
   useEffect(() => {
     let cancelled = false;
@@ -481,6 +513,41 @@ export default function Popup() {
     return () => document.removeEventListener("selectionchange", onSelect);
   }, []);
 
+  // Highlight the Start from word in the page editor, and scroll to it when the slider moved.
+  useEffect(() => {
+    const el = editor.current;
+    const highlights = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
+    if (!el) return;
+    const at = domWordStarts(el)[startWordShown - 1];
+    if (!at || startWordShown === 1) {
+      highlights?.delete("start-from");
+      return;
+    }
+    const range = document.createRange();
+    range.setStart(at[0], at[1]);
+    range.setEnd(at[0], Math.min(at[0].textContent?.length ?? 0, at[1] + (/^\S+/.exec(at[0].textContent?.slice(at[1]) ?? "")?.[0].length ?? 1)));
+    if (typeof Highlight !== "undefined") highlights?.set("start-from", new Highlight(range));
+    if (scrollToStart.current) {
+      scrollToStart.current = false;
+      const canvas = el.closest(".doc-canvas");
+      const r = range.getBoundingClientRect();
+      if (canvas && r.height) {
+        const c = canvas.getBoundingClientRect();
+        if (r.top < c.top || r.bottom > c.bottom) canvas.scrollTop += r.top - c.top - c.height / 3;
+      }
+    }
+  }, [startWordShown, settings.text]);
+
+  const startFromCursor = () => {
+    const sel = document.getSelection();
+    const el = editor.current;
+    if (!el || !sel?.rangeCount || !el.contains(sel.anchorNode)) return;
+    const caret = sel.getRangeAt(0);
+    // The word the caret is in (or just after): the last word start at or before the caret.
+    const before = domWordStarts(el).filter(([node, offset]) => caret.comparePoint(node, offset) <= 0).length;
+    setStartWord(Math.max(1, before));
+  };
+
   const emitEditor = () => {
     if (!editor.current) return;
     const text = editorToMarked(editor.current);
@@ -518,14 +585,14 @@ export default function Popup() {
       <KeybindRow
         storageKey={HOTKEY_STORAGE_KEY}
         fallback={DEFAULT_HOTKEY}
-        label="Keybind"
-        idleHint="Starts or stops typing, popup closed"
+        label="Bot"
+        idleHint="Starts or stops Bot typing, popup closed"
       />
       <KeybindRow
         storageKey={OVERRIDE_HOTKEY_STORAGE_KEY}
         fallback={DEFAULT_OVERRIDE_HOTKEY}
         label="Override"
-        idleHint="Turns override keystrokes on or off"
+        idleHint="Starts or stops Override typing"
       />
 
       <form className="panel" onSubmit={onStart}>
@@ -622,75 +689,76 @@ export default function Popup() {
             <MixRow id="typo" label="Typos"        unit="%" min={0} max={25} value={settings.typoRate}   onChange={v => update("typoRate", v)} />
             <MixRow id="fs"   label="False starts" unit="%" min={0} max={20} value={settings.detourRate} onChange={v => update("detourRate", v)} />
           </div>
+        </div>
 
-          {/* Start at */}
+        <div className="run">
+          <div className="seg" role="radiogroup" aria-label="Mode">
+            {([["Bot", false], ["Override", true]] as const).map(([name, on]) => (
+              <button
+                key={name}
+                type="button"
+                role="radio"
+                aria-checked={settings.overrideKeys === on}
+                className="seg__opt"
+                onClick={() => update("overrideKeys", on)}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+          <p className="run__hint">
+            {settings.overrideKeys
+              ? "Each key you press types the next character. Backspace deletes."
+              : "Types on its own at your speed, with typos and breaks."}
+          </p>
+
           {wordStarts.length > 1 && (
-            <div className="mix-group">
-              <div className="mix-group-hd">Start at</div>
-              <MixRow id="start" label="Word" unit={`/${wordStarts.length}`} min={1} max={wordStarts.length} value={startWordShown} onChange={setStartWord} />
-              <div className="mix-row">
-                <span className="mix-toggle__hint">
-                  {startWordShown === 1 ? "From the beginning" : `From “${plain.slice(startAt, startAt + 40).split("\n")[0]}…”`}
+            <>
+              <MixRow id="start" label="Start from" unit={`/${wordStarts.length}`} min={1} max={wordStarts.length} value={startWordShown} onChange={(v) => { setStartWord(v); scrollToStart.current = true; }} />
+              <div className="run__from">
+                <span className="run__hint">
+                  {startWordShown === 1 ? "From the beginning" : `From “${preview}”`}
                 </span>
+                <button
+                  type="button"
+                  className="run__link"
+                  title="Start from the word your cursor is in"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={startFromCursor}
+                >
+                  From cursor
+                </button>
               </div>
-            </div>
+            </>
           )}
 
-          {/* Mode */}
-          <div className="mix-group">
-            <div className="mix-group-hd">Mode</div>
-            <label className="mix-row mix-toggle">
-              <span className="mr-label">Override keystrokes</span>
-              <span className="mix-toggle__hint">Any key types the next character. Backspace deletes. Or press the Override keybind.</span>
-              <input
-                type="checkbox"
-                checked={settings.overrideKeys}
-                onChange={(e) => update("overrideKeys", e.target.checked)}
-              />
-            </label>
-          </div>
-
+          {hasText && <p className="run__hint run__estimate">{estimate}</p>}
         </div>
 
         <div className="actions">
           <button type="submit" className="button button--primary">
             Start
           </button>
-          {resumable && statusState !== "running" && (
-            <button
-              type="button"
-              className="button button--ghost"
-              onClick={() => void onResume()}
-            >
-              Resume
-            </button>
-          )}
+          <button type="button" className="button button--ghost" disabled={statusState !== "running"} onClick={() => void onStop()}>
+            Stop
+          </button>
+          <button type="button" className="button button--ghost" disabled={!resumable || statusState === "running"} onClick={() => void onResume()}>
+            Resume
+          </button>
+        </div>
+        <div className="actions actions--small">
           <button
             type="button"
             className="button button--ghost"
-            onClick={() => void onDiagnostics()}
+            title="Erase what this run typed, then start again"
+            disabled={!(statusState === "running" || resumable)}
+            onClick={() => void onRestart()}
           >
+            Restart
+          </button>
+          <button type="button" className="button button--ghost" onClick={() => void onDiagnostics()}>
             Run Test
           </button>
-          {(statusState === "running" || resumable) && (
-            <button
-              type="button"
-              className="button button--ghost"
-              title="Erase what this run typed, then start again"
-              onClick={() => void onRestart()}
-            >
-              Restart
-            </button>
-          )}
-          {statusState === "running" && (
-            <button
-              type="button"
-              className="button button--ghost"
-              onClick={() => void onStop()}
-            >
-              Stop
-            </button>
-          )}
         </div>
       </form>
 
