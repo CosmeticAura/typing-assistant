@@ -53,6 +53,8 @@ pnpm typecheck
 
 ## Change it yourself
 
+Coding agents (Claude Code, Codex, Cursor and others) should start with [AGENTS.md](./AGENTS.md): it has the commands, a file map and the rules. Run `npx pnpm install`, then `npx pnpm check` after each change.
+
 Anyone can copy and change Typing Assistant for noncommercial use. Fork the repo, make your changes, and open a pull request if you want them added here. If you share your own version, keep the `LICENSE` file and the notice lines below in it, and credit Typing Assistant by Hector Gaffinel.
 
 ## Credit and license

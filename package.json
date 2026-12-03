@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test \"tests/*.test.ts\"",
     "test:integration": "node --test --test-concurrency=1 \"tests/integration/*.test.mjs\"",
+    "check": "tsc --noEmit && node --test \"tests/*.test.ts\"",
     "test:all": "pnpm test && pnpm test:integration"
   },
   "dependencies": {
