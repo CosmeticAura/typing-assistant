@@ -10,7 +10,7 @@ import {
 } from "~/types";
 import "./popup.css";
 import { VERSION_TAG } from "~/lib/version";
-import { editorToMarked, htmlToMarked, markedToHtml, type FormatKind } from "~/lib/formatting";
+import { editorToMarked, htmlToMarked, markedToHtml, parseFormatting, type FormatKind } from "~/lib/formatting";
 import {
   DEFAULT_HOTKEY,
   DEFAULT_OVERRIDE_HOTKEY,
@@ -220,6 +220,12 @@ export default function Popup() {
   // Pasted text arrives all at once, so the sliders glide to it. Typed text snaps.
   const pasted = useRef(false);
   const [glide, setGlide] = useState(false);
+  // Start at: which word of the text the next Start or Restart begins from (1 = the beginning).
+  const [startWord, setStartWord] = useState(1);
+  const plain = parseFormatting(settings.text).plain;
+  const wordStarts = [...plain.matchAll(/\S+/g)].map((m) => m.index ?? 0);
+  const startWordShown = Math.min(startWord, Math.max(1, wordStarts.length));
+  const startAt = wordStarts[startWordShown - 1] ?? 0;
 
   useEffect(() => {
     let cancelled = false;
@@ -362,7 +368,7 @@ export default function Popup() {
 
       setResumable(false);
 
-      const response = await sendToActiveTab({ type: "START_TYPING", payload });
+      const response = await sendToActiveTab({ type: "START_TYPING", payload: { ...payload, startAt } });
       if (!response) return;
 
       setStatusDetail(response.status.detail);
@@ -372,8 +378,17 @@ export default function Popup() {
         window.close();
       }
     },
-    [settings, sendToActiveTab]
+    [settings, sendToActiveTab, startAt]
   );
+
+  const onRestart = useCallback(async () => {
+    const response = await sendToActiveTab({ type: "RESTART_TYPING", payload: { ...settings, startAt } });
+    if (!response) return;
+    setResumable(false);
+    setStatusDetail(response.status.detail);
+    setStatusState(stateForStatus(response.status, "done"));
+    if (response.ok) window.close();
+  }, [settings, sendToActiveTab, startAt]);
 
   const onStop = useCallback(async () => {
     const response = await sendToActiveTab({ type: "STOP_TYPING" });
@@ -608,6 +623,19 @@ export default function Popup() {
             <MixRow id="fs"   label="False starts" unit="%" min={0} max={20} value={settings.detourRate} onChange={v => update("detourRate", v)} />
           </div>
 
+          {/* Start at */}
+          {wordStarts.length > 1 && (
+            <div className="mix-group">
+              <div className="mix-group-hd">Start at</div>
+              <MixRow id="start" label="Word" unit={`/${wordStarts.length}`} min={1} max={wordStarts.length} value={startWordShown} onChange={setStartWord} />
+              <div className="mix-row">
+                <span className="mix-toggle__hint">
+                  {startWordShown === 1 ? "From the beginning" : `From “${plain.slice(startAt, startAt + 40).split("\n")[0]}…”`}
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Mode */}
           <div className="mix-group">
             <div className="mix-group-hd">Mode</div>
@@ -644,6 +672,16 @@ export default function Popup() {
           >
             Run Test
           </button>
+          {(statusState === "running" || resumable) && (
+            <button
+              type="button"
+              className="button button--ghost"
+              title="Erase what this run typed, then start again"
+              onClick={() => void onRestart()}
+            >
+              Restart
+            </button>
+          )}
           {statusState === "running" && (
             <button
               type="button"
