@@ -28,6 +28,14 @@ export function readEditableContent(el: HTMLElement): string {
   return el.textContent ?? "";
 }
 
+/**
+ * What insert/delete verification compares. textContent misses line breaks (a new
+ * <div> or <br> adds no text), innerText misses a trailing space, so watch both.
+ */
+export function readForChange(el: HTMLElement): string {
+  return readEditableContent(el) + (el.isContentEditable ? "\0" + el.innerText : "");
+}
+
 /** Insertion methods, most- to least-likely to be honoured; each is verified. */
 const INSERT_METHODS: DefaultMethod[] = [
   { label: "beforeinput", apply: (t, text) => void dispatchInsert(t.element, text) },
@@ -73,6 +81,8 @@ export class DefaultHarness implements Harness {
 
   async insert(text: string): Promise<number> {
     const target = this.ensureTarget();
+    // A single-line field drops newlines (and Enter may submit its form), so a space keeps the words apart.
+    if (text === "\n" && target.element instanceof HTMLInputElement) text = " ";
 
     const winner = await cascadeUntilVerified({
       methods: INSERT_METHODS,
@@ -144,7 +154,7 @@ async function attemptMutation(
   target: EditableTarget,
   text: string
 ): Promise<boolean> {
-  const before = readEditableContent(target.element);
+  const before = readForChange(target.element);
 
   try {
     method.apply(target, text);
@@ -153,7 +163,7 @@ async function attemptMutation(
   }
 
   return waitForChange({
-    read: () => readEditableContent(target.element),
+    read: () => readForChange(target.element),
     before,
     timeoutMs: 250,
     now: () => performance.now(),
