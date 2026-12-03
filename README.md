@@ -1,5 +1,7 @@
 # Typing Assistant
 
+Made by Hector Gaffinel.
+
 A browser extension that types your text for you at a human pace. It works in Google Docs, Word Online and any normal text box, with natural speed changes, small typos it fixes, and short breaks.
 
 ![Typing Assistant logo](brand/logo.png)
@@ -11,12 +13,13 @@ A browser extension that types your text for you at a human pace. It works in Go
 - While typing, it presses the same shortcuts in Google Docs so the formatting shows up there too.
 - Break length and break frequency follow the length of your text until you move those sliders yourself.
 - Stop at any time and resume from the same spot later.
-- Override keystrokes mode: turn it on under Mode and press Start, or press the Override keybind (Option+Shift+O by default) to switch it on and off. Then mash any keys: each one types the next character, Backspace deletes, and typos and false starts play out one key press at a time.
+- Two modes. Bot types on its own. Override types the next character each time you press any key, and Backspace deletes. Each mode has its own keybind (Option+Shift+S and Option+Shift+O by default).
+- Start from any word, Restart a run from scratch, and see a word count and rough finish time.
 - While it types, your other keys, clicks and selections are blocked so nothing can mess up the text.
 
 ## Install
 
-Download the zip for your browser from the `build` folder, or build it yourself (below).
+Get the latest version from the [Releases page](https://github.com/CosmeticAura/typing-assistant/releases/latest). It has install steps for Firefox, Zen and Chrome. You can also build it yourself (below).
 
 Chrome, Edge, Brave or Arc:
 1. Unzip `build/chrome-mv3-prod.zip`.
@@ -48,10 +51,16 @@ pnpm test             # unit tests
 pnpm typecheck
 ```
 
+## Change it yourself
+
+Anyone can copy and change Typing Assistant for noncommercial use. Fork the repo, make your changes, and open a pull request if you want them added here. If you share your own version, keep the `LICENSE` file and the notice lines below in it, and credit Typing Assistant by Hector Gaffinel.
+
 ## Credit and license
 
-Typing Assistant is a changed version of Dripwriter Origin by Alexey Fedorov. The changes are the Docs style editor, formatting support, auto break settings, the Apple style theme, the new name and logo, and removing API mode.
+Typing Assistant is made and maintained by Hector Gaffinel: the Docs style editor, formatting support, Bot and Override modes, keybinds, realistic typos, Start from, Restart, the theme, name and logo.
 
-It is shared under the original [Dripwriter Origin License](./LICENSE): free for noncommercial use only. Commercial use needs a license from the original author.
+It started from Dripwriter Origin by Alexey Fedorov, and it is shared under that project's [Dripwriter Origin License](./LICENSE): free for noncommercial use only. Commercial use needs a license from Alexey Fedorov.
+
+Typing Assistant changes: Copyright (c) 2026 Hector Gaffinel
 
 Required Notice: Copyright (c) 2026 Alexey Fedorov
