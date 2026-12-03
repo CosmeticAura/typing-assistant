@@ -73,7 +73,7 @@ function isItalicMarker(source: string, i: number, open: boolean) {
  */
 export function htmlToMarked(html: string): string | null {
   const { text, found } = domToMarked(new DOMParser().parseFromString(html, "text/html").body, false);
-  return found ? text.replace(/\n{3,}/g, "\n\n").trim() : null;
+  return found ? text.replace(/\n{3,}/g, "\n\n").replace(/^[ \n]+|\s+$/g, "") : null; // keeps a leading tab (indented first paragraph)
 }
 
 /** The popup's page editor holds real formatting; this reads it back as marked text, keeping spaces and tabs. */
@@ -94,7 +94,9 @@ function domToMarked(root: Node, keepSpace: boolean): { text: string; found: boo
     // Close in reverse so markers nest cleanly, then open what is newly on.
     for (const kind of [...KINDS].reverse()) {
       if (state[kind] && !want[kind]) {
-        out += MARKERS[kind];
+        // Close before trailing whitespace: "*word *" would not read as italic and the * would be typed.
+        const tail = /\s*$/.exec(out)![0];
+        out = out.slice(0, out.length - tail.length) + MARKERS[kind] + tail;
         state[kind] = false;
       }
     }
@@ -108,6 +110,10 @@ function domToMarked(root: Node, keepSpace: boolean): { text: string; found: boo
   };
 
   const emit = (text: string, want: Record<FormatKind, boolean>) => {
+    // Leading whitespace goes before any new marker, so an opening marker always hugs a word.
+    const lead = /^\s*/.exec(text)![0];
+    out += lead;
+    text = text.slice(lead.length);
     if (!text) return;
     setState(want);
     out += text;
@@ -115,10 +121,11 @@ function domToMarked(root: Node, keepSpace: boolean): { text: string; found: boo
 
   const closeAll = () => setState({ bold: false, italic: false, underline: false });
 
-  const walk = (node: Node, inherited: Record<FormatKind, boolean>, listDepth: number) => {
+  const walk = (node: Node, inherited: Record<FormatKind, boolean>, listDepth: number, pre = false) => {
     if (node.nodeType === Node.TEXT_NODE) {
       const raw = node.textContent ?? "";
-      emit(keepSpace ? raw.replace(/\u00a0/g, " ") : raw.replace(/\s+/g, " "), inherited);
+      // Google Docs marks its text white-space: pre-wrap, which is how its tabs survive a paste.
+      emit(keepSpace || pre ? raw.replace(/\u00a0/g, " ") : raw.replace(/\s+/g, " "), inherited);
       return;
     }
     if (!(node instanceof HTMLElement)) return;
@@ -153,10 +160,16 @@ function domToMarked(root: Node, keepSpace: boolean): { text: string; found: boo
       out += "  ".repeat(Math.max(0, listDepth - 1)) + (ordered ? `${n}. ` : "- ");
     } else if (block) {
       startLine();
+      // An indented first line (Docs "text-indent") is what a Tab at the start of a paragraph looks like.
+      if (!keepSpace && parseFloat(style.textIndent) > 0) {
+        out += "\t";
+        found = true; // the plain-text paste would lose the indent, so use this one
+      }
     }
 
     const depth = tag === "UL" || tag === "OL" ? listDepth + 1 : listDepth;
-    node.childNodes.forEach((child) => walk(child, want, depth));
+    const childPre = pre || /^(pre|pre-wrap|break-spaces)$/.test(style.whiteSpace);
+    node.childNodes.forEach((child) => walk(child, want, depth, childPre));
 
     if (block) {
       closeAll();
