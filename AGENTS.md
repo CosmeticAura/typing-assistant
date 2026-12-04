@@ -11,7 +11,7 @@ No global pnpm is needed: `npx pnpm install` once, then:
 | Typecheck and unit tests (run before saying you are done) | `npx pnpm check` |
 | Chrome build, load unpacked from `build/chrome-mv3-prod` | `npx pnpm build` |
 | Firefox build | `npx pnpm build:firefox` |
-| Both release zips in `build/` | `npx pnpm package` |
+| Build and zip both browsers into `build/` | `npx pnpm package` |
 | Live reload while editing | `npx pnpm dev` |
 | Integration tests against a real Google Doc (see `tests/integration/README.md`) | `npx pnpm test:integration` |
 
