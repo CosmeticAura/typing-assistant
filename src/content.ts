@@ -617,7 +617,13 @@ async function runTyping(
       releaseWakeLock();
       // Completion means nothing is left to continue — drop any stale point.
       resumeState = null;
-      setStatus(false, "Finished typing.");
+      if (run.overrideKeys) {
+        // You are still mashing keys when the text runs out: swallow them for a moment so they don't land in the page.
+        keyLockUntil = Date.now() + OVERRIDE_END_LOCK_MS;
+        setStatus(false, "Finished typing. Keys are paused for 3 seconds.");
+      } else {
+        setStatus(false, "Finished typing.");
+      }
       run.onSettled?.({ ok: true });
     }
   } catch (error) {
@@ -1063,6 +1069,11 @@ const LONE_MODIFIER = /^(Shift|Control|Alt|Meta|CapsLock|Fn)$/;
 // In override mode these are swallowed but type nothing: they would move the caret or select.
 const OVERRIDE_NO_OP = /^(Escape|Arrow\w+|Home|End|PageUp|PageDown|F\d+|Insert|ContextMenu|Unidentified|Dead)$/;
 
+// After an Override run finishes, keys are swallowed until this time.
+const OVERRIDE_END_LOCK_MS = 3000;
+let keyLockUntil = 0;
+const keysLocked = () => Date.now() < keyLockUntil;
+
 function onHotkey(e: KeyboardEvent) {
   // isTrusted skips the keys this extension types itself.
   if (!e.isTrusted) return;
@@ -1079,9 +1090,10 @@ function onHotkey(e: KeyboardEvent) {
 
   // While typing, no real key reaches the page: a stray key, shortcut, paste or selection would corrupt the text.
   const run = activeRun;
-  if (!run || LONE_MODIFIER.test(e.key)) return;
+  if (!(run || keysLocked()) || LONE_MODIFIER.test(e.key)) return;
   e.preventDefault();
   e.stopImmediatePropagation();
+  if (!run) return;
 
   // Override keystrokes: each plain key types the next character; Backspace deletes the last one.
   if (!run.overrideKeys || e.metaKey || e.ctrlKey || e.altKey || OVERRIDE_NO_OP.test(e.key)) return;
@@ -1092,7 +1104,7 @@ function onHotkey(e: KeyboardEvent) {
 
 // Also swallow the matching keypress/keyup, which some editors type from instead of keydown.
 function onKeyFollowUp(e: KeyboardEvent) {
-  if (!e.isTrusted || !activeRun || LONE_MODIFIER.test(e.key)) return;
+  if (!e.isTrusted || !(activeRun || keysLocked()) || LONE_MODIFIER.test(e.key)) return;
   e.preventDefault();
   e.stopImmediatePropagation();
 }
