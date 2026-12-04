@@ -62,6 +62,8 @@ interface RunState {
   wrote?: boolean;
   keyQueue: OverrideKey[];
   keyWaiter?: (key: OverrideKey | null) => void;
+  /** The live settings object the loop reads, so SET_MODE can flip Bot and Override mid-run. */
+  settings?: TypingSettings;
 }
 
 /**
@@ -105,7 +107,8 @@ const TYPING_MESSAGE_TYPES = new Set([
   "RESUME_TYPING",
   "RUN_DIAGNOSTICS",
   "START_TYPING",
-  "RESTART_TYPING"
+  "RESTART_TYPING",
+  "SET_MODE"
 ]);
 
 function isTypingMessage(message: unknown): message is TypingMessage {
@@ -175,6 +178,9 @@ async function handleMessage(message: TypingMessage): Promise<TypingResponse> {
       const result = resumeTyping(message.payload);
       return { ok: result.ok, status: result.status, error: result.error };
     }
+
+    case "SET_MODE":
+      return { ok: setMode(message.overrideKeys === true), status: getStatus() };
 
     case "RUN_DIAGNOSTICS": {
       const result = runDiagnostics();
@@ -287,6 +293,23 @@ function resumeTyping(
   return { ok: true, status: currentStatus };
 }
 
+/** Bot <-> Override without stopping: the loop reads run.settings each step, so it carries on at the same letter. */
+function setMode(override: boolean): boolean {
+  const run = activeRun;
+  if (!run?.settings || run.settings.overrideKeys === override) return false;
+  run.settings.overrideKeys = override;
+  run.overrideKeys = override;
+  if (override) {
+    run.cancelWait?.(); // cut a Bot pause or break short; the next letter waits for your key
+    setStatus(true, "Override on. Press any keys to type.");
+  } else {
+    run.keyQueue = [];
+    run.keyWaiter?.("type"); // the step that was waiting for a key goes ahead on its own
+    setStatus(true, "Typing...");
+  }
+  return true;
+}
+
 function createRun(
   onSettled: (result: { ok: boolean; error?: string }) => void
 ): { run: RunState; resolveHalt: () => void } {
@@ -394,6 +417,7 @@ async function runTyping(
   // in-flight mutation — can snapshot a consistent resume point.
   let haltPoint = resume ? resume.nextIndex : startIndex;
   let harnessId = resume ? resume.harnessId : "default";
+  run.settings = settings;
   const halt = (at: number) => finalizeHaltedRun(run, settings, resume, harnessId, at, startIndex);
 
   // A resumed run inherits the saved run's un-corrected strays: they are still
@@ -882,7 +906,7 @@ async function takeBreak(run: RunState, settings: TypingSettings) {
   run.nextBreakThresholdMs = computeBreakThreshold(settings);
   setStatus(true, `Taking a ${durationSeconds.toFixed(1)}s break...`);
   await wait(run, durationSeconds * 1000, false);
-  setStatus(true, "Typing...");
+  setStatus(true, run.overrideKeys ? "Override on. Press any keys to type." : "Typing...");
 }
 
 function isWordStart(text: string, index: number) {

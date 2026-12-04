@@ -38,6 +38,8 @@ export type TypingMessage =
       payload: { text: string } & Partial<TypingSettings>;
     }
   | { type: "RUN_DIAGNOSTICS" }
+  /** Switches a running run between Bot and Override at the exact letter it is on. ok is false when nothing changed. */
+  | { type: "SET_MODE"; overrideKeys: boolean }
   | { type: "STOP_TYPING" }
   | { type: "GET_STATUS" };
 
