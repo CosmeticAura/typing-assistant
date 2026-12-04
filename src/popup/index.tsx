@@ -255,9 +255,7 @@ export default function Popup() {
   const breakSec = Math.floor(typingSec / settings.breakFrequencySeconds) * ((settings.breakMinSeconds + settings.breakMaxSeconds) / 2);
   const minutes = Math.round((typingSec + breakSec) / 60);
   const words = wordStarts.length - (startWordShown - 1);
-  const estimate = settings.overrideKeys
-    ? `${words} words to type, at your own pace`
-    : `${words} words, about ${minutes < 1 ? "1 min" : `${minutes} min`} at ${settings.wpm} wpm`;
+  const estimate = `${words} words, about ${minutes < 1 ? "1 min" : `${minutes} min`} at ${settings.wpm} wpm`;
 
   useEffect(() => {
     let cancelled = false;
@@ -278,7 +276,8 @@ export default function Popup() {
       }
 
       if (cancelled) return;
-      setSettings(merged);
+      // The popup always runs Bot; Override comes only from its keybind.
+      setSettings({ ...merged, overrideKeys: false });
       // A saved value that differs from what the text would give was dragged by hand, so keep it pinned.
       if (merged.text.trim()) {
         const auto = autoFor(merged.text);
@@ -592,7 +591,7 @@ export default function Popup() {
         storageKey={OVERRIDE_HOTKEY_STORAGE_KEY}
         fallback={DEFAULT_OVERRIDE_HOTKEY}
         label="Override"
-        idleHint="Starts or stops Override typing"
+        idleHint="Takes over from Bot at the same letter, or stops"
       />
 
       <form className="panel" onSubmit={onStart}>
@@ -692,24 +691,8 @@ export default function Popup() {
         </div>
 
         <div className="run">
-          <div className="seg" role="radiogroup" aria-label="Mode">
-            {([["Bot", false], ["Override", true]] as const).map(([name, on]) => (
-              <button
-                key={name}
-                type="button"
-                role="radio"
-                aria-checked={settings.overrideKeys === on}
-                className="seg__opt"
-                onClick={() => update("overrideKeys", on)}
-              >
-                {name}
-              </button>
-            ))}
-          </div>
           <p className="run__hint">
-            {settings.overrideKeys
-              ? "Each key you press types the next character. Backspace deletes."
-              : "Types on its own at your speed, with typos and breaks."}
+            Types on its own. Press your Override keybind anytime, even mid-run or after Stop, to type the rest yourself from the same letter.
           </p>
 
           {wordStarts.length > 1 && (

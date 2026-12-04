@@ -92,13 +92,15 @@ async function toggleFromHotkey(override: boolean) {
   const now = await send({ type: "GET_STATUS" });
   if (!now) return badge("!", "reload this page, then try again");
   if (now.status.running) {
+    // The Override keybind during a Bot run takes over at the same letter; pressed again, it stops.
+    if (override && (await send({ type: "SET_MODE", overrideKeys: true }))?.ok) return;
     await send({ type: "STOP_TYPING" });
     return badge("");
   }
 
   const stored = (await chrome.storage.local.get(SETTINGS_KEY))[SETTINGS_KEY] as Partial<TypingSettings> | undefined;
-  // The override keybind always runs in override mode; the normal one follows the popup switch.
-  const settings: TypingSettings = { ...DEFAULT_SETTINGS, ...stored, ...(override ? { overrideKeys: true } : {}) };
+  // The Override keybind runs Override, the normal one runs Bot (a resume continues at the same letter either way).
+  const settings: TypingSettings = { ...DEFAULT_SETTINGS, ...stored, overrideKeys: override };
   let started: TypingResponse | undefined;
   if (now.status.resumable) {
     started = await send({ type: "RESUME_TYPING", payload: settings });
