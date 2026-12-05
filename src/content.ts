@@ -36,6 +36,9 @@ interface RunState {
   cancelled: boolean;
   activeTypingMs: number;
   nextBreakThresholdMs?: number;
+  /** Typing time since the last long break, and when the next one is due. */
+  longTypingMs?: number;
+  nextLongBreakMs?: number;
   onSettled?: (result: { ok: boolean; error?: string }) => void;
   /**
    * True only when a newer run took over (Start/Resume/diagnostics), as opposed
@@ -511,7 +514,9 @@ async function runTyping(
       const char = text[index];
 
       // Override keystrokes: no breaks; typos and false starts still happen, paced by your key presses.
-      if (!settings.overrideKeys && shouldTakeBreak(run, settings, text, index)) {
+      if (!settings.overrideKeys && shouldTakeLongBreak(run, settings, text, index)) {
+        await takeLongBreak(run, settings);
+      } else if (!settings.overrideKeys && shouldTakeBreak(run, settings, text, index)) {
         await takeBreak(run, settings);
       }
 
@@ -590,7 +595,7 @@ async function runTyping(
       }
 
       const consumed = await harness.insert(char, text.slice(index + 1));
-      if (!settings.overrideKeys) await wait(run, charDelay(char, settings), true);
+      if (!settings.overrideKeys) await wait(run, charDelay(char, settings, text[index + 1]), true);
 
       // On builds that reject lone whitespace it was pasted together with the
       // following character(s), which already landed — skip them.
@@ -874,6 +879,8 @@ function normalizeSettings(settings: TypingSettings): TypingSettings {
     breakFrequencyVariance: clamp(Math.round(merged.breakFrequencyVariance), 0, 100),
     breakMinSeconds,
     breakMaxSeconds,
+    longBreakEveryMinutes: clamp(Math.round(Number(merged.longBreakEveryMinutes) || 0), 0, 60),
+    longBreakMinutes: clamp(Number(merged.longBreakMinutes) || 1, 0.5, 15),
     overrideKeys: merged.overrideKeys === true
   };
 }
@@ -912,6 +919,25 @@ async function takeBreak(run: RunState, settings: TypingSettings) {
   run.nextBreakThresholdMs = computeBreakThreshold(settings);
   setStatus(true, `Taking a ${durationSeconds.toFixed(1)}s break...`);
   await wait(run, durationSeconds * 1000, false);
+  setStatus(true, run.overrideKeys ? "Override on. Press any keys to type." : "Typing...");
+}
+
+/** A long break is due once enough typing time passed (that time varies 20% too), at a word boundary. */
+function shouldTakeLongBreak(run: RunState, settings: TypingSettings, text: string, index: number) {
+  if (!settings.longBreakEveryMinutes) return false;
+  run.nextLongBreakMs ??= settings.longBreakEveryMinutes * 60000 * randomBetween(0.8, 1.2);
+  return (run.longTypingMs ?? 0) >= run.nextLongBreakMs && /\s|[.,!?;:]/.test(text[index - 1] ?? "");
+}
+
+async function takeLongBreak(run: RunState, settings: TypingSettings) {
+  // Random within 15% of the set length: 2 min can be 1:58 or 2:13.
+  const ms = settings.longBreakMinutes * 60000 * randomBetween(0.85, 1.15);
+  run.longTypingMs = 0;
+  run.nextLongBreakMs = undefined;
+  run.activeTypingMs = 0; // no short break right after a long one
+  const s = Math.round(ms / 1000);
+  setStatus(true, `Taking a ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} break...`);
+  await wait(run, ms, false);
   setStatus(true, run.overrideKeys ? "Override on. Press any keys to type." : "Typing...");
 }
 
@@ -969,7 +995,9 @@ async function typeLiteral(
   }
 }
 
-function charDelay(char: string, settings: TypingSettings) {
+function charDelay(char: string, settings: TypingSettings, next?: string) {
+  // After Enter, a moment to think before the next paragraph (a blank line gets one pause, not two).
+  if (char === "\n" && next !== undefined && next !== "\n") return randomBetween(1500, 4000);
   const baseDelay = 60000 / (settings.wpm * 5);
   const variance = settings.speedVariance / 100;
   const minMultiplier = Math.max(0.12, 1 - variance);
@@ -993,6 +1021,7 @@ function charDelay(char: string, settings: TypingSettings) {
 async function wait(run: RunState, ms: number, countsTowardTyping: boolean) {
   if (countsTowardTyping) {
     run.activeTypingMs += ms;
+    run.longTypingMs = (run.longTypingMs ?? 0) + ms;
   }
 
   if (run.cancelled || activeRun !== run) {
