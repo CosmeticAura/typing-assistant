@@ -236,6 +236,8 @@ export default function Popup() {
   const editor = useRef<HTMLDivElement>(null);
   // The marked text the page editor last produced, so its own edits never re-render it (that would move the caret).
   const lastEmitted = useRef<string | null>(null);
+  const [optionsOpen, setOptionsOpen] = useState(() => localStorage.getItem("optionsOpen") !== "0");
+  useEffect(() => localStorage.setItem("optionsOpen", optionsOpen ? "1" : "0"), [optionsOpen]);
   const [active, setActive] = useState<Record<FormatKind, boolean>>({ bold: false, italic: false, underline: false });
   // Pasted text arrives all at once, so the sliders glide to it. Typed text snaps.
   const pasted = useRef(false);
@@ -570,30 +572,12 @@ export default function Popup() {
           {titleLen > TITLE_SPLIT ? <em>{TITLE.slice(TITLE_SPLIT, titleLen)}</em> : null}
           {titleLen < TITLE.length && <span className="title-cursor" />}
         </h1>
-        <ol className="subcopy">
-          <li>Paste text</li>
-          <li>Click where you want to type</li>
-          <li>Hit <kbd>START</kbd></li>
-          <li>Let the extension type it at a natural, comfortable pace.</li>
-        </ol>
+        <p className="subcopy subcopy--line">Paste your text, click where it should go, press <kbd>START</kbd>.</p>
       </header>
 
       <section className="status" data-state={statusState}>
         {statusDetail}
       </section>
-
-      <KeybindRow
-        storageKey={HOTKEY_STORAGE_KEY}
-        fallback={DEFAULT_HOTKEY}
-        label="Bot"
-        idleHint="Starts or stops Bot typing, popup closed"
-      />
-      <KeybindRow
-        storageKey={OVERRIDE_HOTKEY_STORAGE_KEY}
-        fallback={DEFAULT_OVERRIDE_HOTKEY}
-        label="Override"
-        idleHint="Takes over from Bot at the same letter, or stops"
-      />
 
       <form className="panel" onSubmit={onStart}>
         <div className="text-block">
@@ -664,38 +648,9 @@ export default function Popup() {
           </div>
         </div>
 
-        <div className="mixer">
-
-          {/* Speed */}
-          <div className="mix-group">
-            <div className="mix-options-hd">Options</div>
-            <div className="mix-group-hd">Speed</div>
-            <MixRow id="wpm" label="Typing speed"  unit="wpm" min={20}  max={150} value={settings.wpm}          onChange={v => update("wpm", v)} />
-            <MixRow id="sv"  label="Speed variance" unit="%"   min={0}   max={80}  value={settings.speedVariance} onChange={v => update("speedVariance", v)} />
-          </div>
-
-          {/* Breaks */}
-          <div className="mix-group">
-            <div className="mix-group-hd">Breaks</div>
-            <MixRow id="bf"   label="Break frequency" unit="s"  min={15} max={180} step={5} value={settings.breakFrequencySeconds}  onChange={v => updateManual("breakFrequencySeconds", v)} autoConfig={hasText && !manual.has("breakFrequencySeconds")} glide={glide} />
-            <MixRow id="bfv"  label="Frequency vary"  unit="%"  min={0}  max={100} step={5} value={settings.breakFrequencyVariance} onChange={v => update("breakFrequencyVariance", v)} />
-            <MixRow id="bmin" label="Shortest break"  unit="s"  min={3}  max={20}           value={settings.breakMinSeconds}        onChange={v => update("breakMinSeconds", v)} />
-            <MixRow id="bmax" label="Longest break"   unit="s" min={4}  max={25}           value={settings.breakMaxSeconds}       onChange={v => updateManual("breakMaxSeconds", v)} autoConfig={hasText && !manual.has("breakMaxSeconds")} glide={glide} />
-            <MixRow id="lbe"  label="Long break every" unit={settings.longBreakEveryMinutes ? "min" : " (off)"} min={0} max={30} value={settings.longBreakEveryMinutes} onChange={v => update("longBreakEveryMinutes", v)} />
-            <MixRow id="lbl"  label="Long break length" unit="min" min={0.5} max={10} step={0.5} value={settings.longBreakMinutes} onChange={v => update("longBreakMinutes", v)} />
-          </div>
-
-          {/* Natural Mistakes */}
-          <div className="mix-group">
-            <div className="mix-group-hd">Natural Mistakes</div>
-            <MixRow id="typo" label="Typos"        unit="%" min={0} max={25} value={settings.typoRate}   onChange={v => update("typoRate", v)} />
-            <MixRow id="fs"   label="False starts" unit="%" min={0} max={20} value={settings.detourRate} onChange={v => update("detourRate", v)} />
-          </div>
-        </div>
-
         <div className="run">
           <p className="run__hint">
-            Types on its own. Press your Override keybind anytime, even mid-run or after Stop, to type the rest yourself from the same letter.
+            Bot types on its own. Your Override keybind lets you type the rest yourself from the same letter, anytime.
           </p>
 
           {wordStarts.length > 1 && (
@@ -746,7 +701,58 @@ export default function Popup() {
             Run Test
           </button>
         </div>
+
+        <details className="options" open={optionsOpen} onToggle={(e) => setOptionsOpen(e.currentTarget.open)}>
+          <summary>
+            <span className="options__title">Options</span>
+            <span className="options__sum">{settings.wpm} wpm, {settings.typoRate}% typos, breaks every {settings.breakFrequencySeconds}s{settings.longBreakEveryMinutes ? `, long break every ${settings.longBreakEveryMinutes} min` : ""}</span>
+          </summary>
+        <div className="mixer">
+
+          {/* Speed */}
+          <div className="mix-group">
+            <div className="mix-group-hd">Speed</div>
+            <MixRow id="wpm" label="Typing speed"  unit="wpm" min={20}  max={150} value={settings.wpm}          onChange={v => update("wpm", v)} />
+            <MixRow id="sv"  label="Speed variance" unit="%"   min={0}   max={80}  value={settings.speedVariance} onChange={v => update("speedVariance", v)} />
+          </div>
+
+          {/* Breaks */}
+          <div className="mix-group">
+            <div className="mix-group-hd">Breaks</div>
+            <MixRow id="bf"   label="Break frequency" unit="s"  min={15} max={180} step={5} value={settings.breakFrequencySeconds}  onChange={v => updateManual("breakFrequencySeconds", v)} autoConfig={hasText && !manual.has("breakFrequencySeconds")} glide={glide} />
+            <MixRow id="bfv"  label="Frequency vary"  unit="%"  min={0}  max={100} step={5} value={settings.breakFrequencyVariance} onChange={v => update("breakFrequencyVariance", v)} />
+            <MixRow id="bmin" label="Shortest break"  unit="s"  min={3}  max={20}           value={settings.breakMinSeconds}        onChange={v => update("breakMinSeconds", v)} />
+            <MixRow id="bmax" label="Longest break"   unit="s" min={4}  max={25}           value={settings.breakMaxSeconds}       onChange={v => updateManual("breakMaxSeconds", v)} autoConfig={hasText && !manual.has("breakMaxSeconds")} glide={glide} />
+            <MixRow id="lbe"  label="Long break every" unit={settings.longBreakEveryMinutes ? "min" : " (off)"} min={0} max={30} value={settings.longBreakEveryMinutes} onChange={v => update("longBreakEveryMinutes", v)} />
+            <MixRow id="lbl"  label="Long break length" unit="min" min={0.5} max={10} step={0.5} value={settings.longBreakMinutes} onChange={v => update("longBreakMinutes", v)} />
+          </div>
+
+          {/* Natural Mistakes */}
+          <div className="mix-group">
+            <div className="mix-group-hd">Natural Mistakes</div>
+            <MixRow id="typo" label="Typos"        unit="%" min={0} max={25} value={settings.typoRate}   onChange={v => update("typoRate", v)} />
+            <MixRow id="fs"   label="False starts" unit="%" min={0} max={20} value={settings.detourRate} onChange={v => update("detourRate", v)} />
+          </div>
+        </div>
+
+        </details>
       </form>
+
+      <section className="keybinds" aria-label="Keybinds">
+      <KeybindRow
+        storageKey={HOTKEY_STORAGE_KEY}
+        fallback={DEFAULT_HOTKEY}
+        label="Bot"
+        idleHint="Starts or stops Bot typing, popup closed"
+      />
+      <KeybindRow
+        storageKey={OVERRIDE_HOTKEY_STORAGE_KEY}
+        fallback={DEFAULT_OVERRIDE_HOTKEY}
+        label="Override"
+        idleHint="Takes over from Bot at the same letter, or stops"
+      />
+
+      </section>
 
       <footer className="popup-footer">
         <span className="footer-brand">Typing Assistant</span>

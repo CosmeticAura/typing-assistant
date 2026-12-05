@@ -512,11 +512,11 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 4px var(
 .fmt-btn--italic { font-style: italic; font-family: Georgia, serif; }
 .fmt-btn--underline { text-decoration: underline; }
 .doc-canvas {
-  padding: 10px 14px 16px; max-height: 300px; overflow-y: auto;
+  padding: 10px 14px 16px; max-height: 240px; overflow-y: auto;
   border-top: 1px solid #e3e3e3; cursor: text;
 }
 .doc-page {
-  min-height: 240px; padding: 28px 30px;
+  min-height: 150px; padding: 22px 24px;
   background: #fff; color: #000;
   font-family: Arial, Helvetica, sans-serif; font-size: 11pt; line-height: 1.15;
   border: 0.5px solid #c7c7c7; box-shadow: 0 1px 3px 1px rgba(60, 64, 67, 0.15);
@@ -591,3 +591,18 @@ body[data-theme="light"] { color-scheme: light; }
 .actions .button--ghost { flex: 1; min-width: 0; }
 .button:disabled { opacity: 0.4; cursor: default; transform: none; }
 ::highlight(start-from) { background-color: rgba(0, 122, 255, 0.22); }
+
+/* 5.0: buttons right under the text, options fold away, keybinds at the bottom */
+.subcopy--line { margin: 10px 0 0; padding: 0; font-size: 13px; color: var(--text-secondary); }
+.options { margin-top: 16px; border-top: 1px solid var(--border); }
+.options > summary { display: flex; align-items: baseline; gap: 10px; padding: 14px 0 4px; cursor: pointer; list-style: none; }
+.options > summary::-webkit-details-marker { display: none; }
+.options > summary::after { content: "›"; margin-left: auto; color: var(--text-tertiary); transition: transform 150ms ease; }
+.options[open] > summary::after { transform: rotate(90deg); }
+.options > summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; border-radius: 6px; }
+.options__title { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.options__sum { flex: 1; min-width: 0; font-size: 11px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.options .mixer { margin-top: 0; }
+.keybinds { margin-top: 14px; display: grid; gap: 8px; }
+.keybinds .keybind { margin-top: 0; }
+@media (prefers-reduced-motion: reduce) { .options > summary::after { transition: none; } }
