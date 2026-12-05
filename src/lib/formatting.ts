@@ -88,6 +88,8 @@ export function editorToMarked(root: HTMLElement): string {
 function domToMarked(root: Node, keepSpace: boolean): { text: string; found: boolean } {
   let out = "";
   let found = false;
+  // Set right after a list marker: the <p> inside a Docs <li> must not push its text onto a new line.
+  let afterMarker = false;
   const state: Record<FormatKind, boolean> = { bold: false, italic: false, underline: false };
 
   const setState = (want: Record<FormatKind, boolean>) => {
@@ -112,9 +114,10 @@ function domToMarked(root: Node, keepSpace: boolean): { text: string; found: boo
   const emit = (text: string, want: Record<FormatKind, boolean>) => {
     // Leading whitespace goes before any new marker, so an opening marker always hugs a word.
     const lead = /^\s*/.exec(text)![0];
-    out += lead;
+    if (!afterMarker) out += lead;
     text = text.slice(lead.length);
     if (!text) return;
+    afterMarker = false;
     setState(want);
     out += text;
   };
@@ -158,6 +161,8 @@ function domToMarked(root: Node, keepSpace: boolean): { text: string; found: boo
       const n = Array.from(node.parentElement?.children ?? []).indexOf(node) + 1;
       // Docs turns "1. " and "- " at the start of a line into a real list as it is typed.
       out += "  ".repeat(Math.max(0, listDepth - 1)) + (ordered ? `${n}. ` : "- ");
+      afterMarker = true;
+      found = true; // the plain-text paste drops the bullets, so use this one
     } else if (block) {
       startLine();
       // An indented first line (Docs "text-indent") is what a Tab at the start of a paragraph looks like.
@@ -172,12 +177,14 @@ function domToMarked(root: Node, keepSpace: boolean): { text: string; found: boo
     node.childNodes.forEach((child) => walk(child, want, depth, childPre));
 
     if (block) {
+      afterMarker = false; // an empty <li> must not glue the next line onto it
       closeAll();
       if (tag !== "UL" && tag !== "OL") startLine();
     }
   };
 
   const startLine = () => {
+    if (afterMarker) return;
     closeAll();
     if (!keepSpace) out = out.replace(/[ \t]+$/, "");
     if (out && !out.endsWith("\n")) out += "\n";
