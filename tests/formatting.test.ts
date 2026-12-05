@@ -33,3 +33,19 @@ test("markers round trip into editor HTML", async () => {
   assert.equal(markedToHtml("a **b** <c>"), "a <b>b</b> &lt;c&gt;");
   assert.equal(markedToHtml("***x***"), "<b><i>x</i></b>");
 });
+
+test("[center] and [right] align one line, then the next line goes back to left", () => {
+  const { plain, blocks } = parseFormatting("[center]Title\nBody\n[right]R");
+  assert.equal(plain, "Title\nBody\nR");
+  assert.deepEqual(Object.fromEntries(blocks), { 0: ["center"], 6: ["left"], 11: ["right"] });
+});
+
+test("[page break] on its own line becomes a page break and is not typed", () => {
+  const { plain, blocks } = parseFormatting("A\n[page break]\nWorks Cited");
+  assert.equal(plain, "A\nWorks Cited");
+  assert.deepEqual(Object.fromEntries(blocks), { 2: ["pagebreak"] });
+});
+
+test("line tags in the middle of a line are typed as text", () => {
+  assert.equal(parseFormatting("see [center] here").plain, "see [center] here");
+});
