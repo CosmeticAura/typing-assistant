@@ -976,14 +976,15 @@ function charDelay(char: string, settings: TypingSettings) {
   const maxMultiplier = 1 + variance;
   let delay = baseDelay * randomBetween(minMultiplier, maxMultiplier);
 
+  // People type a word in one quick burst, then pause before the next one; same average speed overall.
   if (char === " ") {
-    delay *= 0.55;
+    delay *= 1.8;
+  } else if (/[A-Za-z']/.test(char)) {
+    delay *= 0.78;
   } else if (char === "\n") {
     delay *= 3.8;
   } else if (/[.,!?;:]/.test(char)) {
     delay *= 2.7;
-  } else if (/[A-Z]/.test(char)) {
-    delay *= 1.15;
   }
 
   return delay;
