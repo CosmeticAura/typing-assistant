@@ -1,7 +1,7 @@
 {
   "name": "typing-assistant",
   "displayName": "Typing Assistant",
-  "version": "4.1.8",
+  "version": "4.1.9",
   "description": "Types your text into Google Docs, Word and any text box at a natural, human pace, with typos, pauses and breaks.",
   "author": "Hector Gaffinel",
   "private": true,
