@@ -253,7 +253,8 @@ export default function Popup() {
   // Rough finish time: characters at the set speed, plus the average break.
   const typingSec = ((plain.length - startAt) * 60) / (settings.wpm * 5);
   const breakSec = Math.floor(typingSec / settings.breakFrequencySeconds) * ((settings.breakMinSeconds + settings.breakMaxSeconds) / 2);
-  const minutes = Math.round((typingSec + breakSec) / 60);
+  const longSec = settings.longBreakEveryMinutes ? Math.floor(typingSec / 60 / settings.longBreakEveryMinutes) * settings.longBreakMinutes * 60 : 0;
+  const minutes = Math.round((typingSec + breakSec + longSec) / 60);
   const words = wordStarts.length - (startWordShown - 1);
   const estimate = `${words} words, about ${minutes < 1 ? "1 min" : `${minutes} min`} at ${settings.wpm} wpm`;
 
@@ -680,6 +681,8 @@ export default function Popup() {
             <MixRow id="bfv"  label="Frequency vary"  unit="%"  min={0}  max={100} step={5} value={settings.breakFrequencyVariance} onChange={v => update("breakFrequencyVariance", v)} />
             <MixRow id="bmin" label="Shortest break"  unit="s"  min={3}  max={20}           value={settings.breakMinSeconds}        onChange={v => update("breakMinSeconds", v)} />
             <MixRow id="bmax" label="Longest break"   unit="s" min={4}  max={25}           value={settings.breakMaxSeconds}       onChange={v => updateManual("breakMaxSeconds", v)} autoConfig={hasText && !manual.has("breakMaxSeconds")} glide={glide} />
+            <MixRow id="lbe"  label="Long break every" unit={settings.longBreakEveryMinutes ? "min" : " (off)"} min={0} max={30} value={settings.longBreakEveryMinutes} onChange={v => update("longBreakEveryMinutes", v)} />
+            <MixRow id="lbl"  label="Long break length" unit="min" min={0.5} max={10} step={0.5} value={settings.longBreakMinutes} onChange={v => update("longBreakMinutes", v)} />
           </div>
 
           {/* Natural Mistakes */}

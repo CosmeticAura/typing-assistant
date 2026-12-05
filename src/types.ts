@@ -8,6 +8,10 @@ export interface TypingSettings {
   breakFrequencyVariance: number;
   breakMinSeconds: number;
   breakMaxSeconds: number;
+  /** Long breaks: about every this many minutes of typing (0 = off). */
+  longBreakEveryMinutes: number;
+  /** Long break length in minutes; each one lands randomly within 15% of it. */
+  longBreakMinutes: number;
   /** Override keystrokes: each key you press types the next character of the text instead. */
   overrideKeys: boolean;
 }
@@ -59,6 +63,8 @@ export const DEFAULT_SETTINGS: TypingSettings = {
   breakFrequencyVariance: 30,
   breakMinSeconds: 3,
   breakMaxSeconds: 15,
+  longBreakEveryMinutes: 0,
+  longBreakMinutes: 1,
   overrideKeys: false
 };
 
