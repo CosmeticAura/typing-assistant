@@ -23,7 +23,7 @@ import {
   waitForChange
 } from "../insertion.ts";
 import type { EditableTarget, Harness, HarnessDeps } from "./types.ts";
-import type { FormatKind } from "../formatting.ts";
+import type { BlockKind, FormatKind } from "../formatting.ts";
 
 type DocsMethod = MutationMethod<EditableTarget>;
 
@@ -288,20 +288,32 @@ export class DocsHarness implements Harness {
 
   // shortcut: unverified, since Docs paints to canvas and a style change moves no caret. Verify via a test doc if bold ever goes missing.
   async format(kind: FormatKind): Promise<void> {
+    this.shortcut(kind === "bold" ? "b" : kind === "italic" ? "i" : "u");
+  }
+
+  // shortcut: unverified like format(). Docs: Cmd/Ctrl+Shift+L, E, R align; Cmd/Ctrl+Enter is a page break.
+  async block(kind: BlockKind): Promise<void> {
+    if (kind === "pagebreak") this.shortcut("Enter");
+    else this.shortcut(kind === "left" ? "l" : kind === "center" ? "e" : "r", true);
+  }
+
+  /** Cmd (Mac) or Ctrl plus a key, optionally with Shift. */
+  private shortcut(key: string, shiftKey = false) {
     const target = this.requireTarget("The Google Docs cursor was lost. Click back into the document and retry.");
-    const key = kind === "bold" ? "b" : kind === "italic" ? "i" : "u";
-    const keyCode = key.toUpperCase().charCodeAt(0);
+    const enter = key === "Enter";
+    const keyCode = enter ? 13 : key.toUpperCase().charCodeAt(0);
     const mac = /Mac/i.test(navigator.platform);
     target.element.focus({ preventScroll: true });
     for (const type of ["keydown", "keyup"]) {
       target.element.dispatchEvent(
         new KeyboardEvent(type, {
           key,
-          code: `Key${key.toUpperCase()}`,
+          code: enter ? "Enter" : `Key${key.toUpperCase()}`,
           keyCode,
           which: keyCode,
           metaKey: mac,
           ctrlKey: !mac,
+          shiftKey,
           bubbles: true,
           cancelable: true
         })

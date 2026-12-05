@@ -8,6 +8,10 @@
  */
 
 export type FormatKind = "bold" | "italic" | "underline";
+/** Paragraph actions: alignment of the current paragraph, or a page break. Written as [center], [right] or [page break] at the start of a line. */
+export type BlockKind = "left" | "center" | "right" | "pagebreak";
+const LINE_TAGS: Record<string, BlockKind> = { "[center]": "center", "[right]": "right" };
+const PAGE_BREAK = "[page break]";
 
 export const MARKERS: Record<FormatKind, string> = {
   bold: "**",
@@ -22,25 +26,50 @@ export interface ParsedFormatting {
   plain: string;
   /** toggles.get(i) are pressed before plain[i]; toggles.get(plain.length) after the last character. */
   toggles: Map<number, FormatKind[]>;
+  /** blocks.get(i) run before plain[i] (and before its toggles). */
+  blocks: Map<number, BlockKind[]>;
 }
 
 /** shiftPastSpace: move toggles before whitespace (needed by the Docs typer). The editor display turns it off. */
-export function parseFormatting(source: string, shiftPastSpace = true): ParsedFormatting {
+export function parseFormatting(source: string, shiftPastSpace = true, keepLineTags = false): ParsedFormatting {
   let plain = "";
   const on: Record<FormatKind, boolean> = { bold: false, italic: false, underline: false };
   const toggles = new Map<number, FormatKind[]>();
+  const blocks = new Map<number, BlockKind[]>();
+  const block = (kind: BlockKind) => blocks.set(plain.length, [...(blocks.get(plain.length) ?? []), kind]);
+  let aligned = false;
 
   const toggle = (kind: FormatKind) => {
     on[kind] = !on[kind];
     // Docs pastes a lone space together with the next character, so a toggle must
     // never sit right after whitespace. Press it before the whitespace run instead.
     let at = plain.length;
-    while (shiftPastSpace && at > 0 && /\s/.test(plain[at - 1])) at -= 1;
+    while (shiftPastSpace && at > 0 && /[ \t]/.test(plain[at - 1])) at -= 1;
     toggles.set(at, [...(toggles.get(at) ?? []), kind]);
   };
 
   for (let i = 0; i < source.length; ) {
-    if (source.startsWith("**", i)) {
+    if (!keepLineTags && (i === 0 || source[i - 1] === "\n")) {
+      const tag = Object.keys(LINE_TAGS).find((t) => source.startsWith(t, i));
+      if (tag) {
+        block(LINE_TAGS[tag]);
+        aligned = true;
+        i += tag.length;
+        continue;
+      }
+      if (source.startsWith(PAGE_BREAK, i) && /^\n?$|^\n/.test(source.slice(i + PAGE_BREAK.length, i + PAGE_BREAK.length + 1))) {
+        block("pagebreak");
+        i += PAGE_BREAK.length + (source[i + PAGE_BREAK.length] === "\n" ? 1 : 0);
+        continue;
+      }
+    }
+    if (source[i] === "\n" && aligned) {
+      // An aligned paragraph ends here: the next one starts left-aligned again.
+      plain += "\n";
+      i += 1;
+      block("left");
+      aligned = false;
+    } else if (source.startsWith("**", i)) {
       toggle("bold");
       i += 2;
     } else if (source.startsWith("__", i)) {
@@ -58,7 +87,7 @@ export function parseFormatting(source: string, shiftPastSpace = true): ParsedFo
   // An unclosed marker still gets switched off, so the editor is not left bold.
   for (const kind of KINDS) if (on[kind]) toggle(kind);
 
-  return { plain, toggles };
+  return { plain, toggles, blocks };
 }
 
 /** A single * is italic only when it hugs a word, so "5 * 3" and "* item" stay literal. */
@@ -154,17 +183,36 @@ function domToMarked(root: Node, keepSpace: boolean): { text: string; found: boo
       want.underline = /underline/.test(style.textDecoration + style.textDecorationLine);
     }
 
+    if (tag === "HR") {
+      // Docs copies a page break as a hidden <hr style="page-break-before:always">.
+      if (/always|page/.test(style.pageBreakBefore + style.breakBefore)) {
+        startLine();
+        out += PAGE_BREAK + "\n";
+        found = true;
+      }
+      return;
+    }
+
     const block = /^(P|DIV|H[1-6]|LI|UL|OL|TR|BLOCKQUOTE)$/.test(tag);
     if (tag === "LI") {
       startLine();
       const ordered = node.parentElement?.tagName === "OL";
-      const n = Array.from(node.parentElement?.children ?? []).indexOf(node) + 1;
+      // Docs copies nested bullets as one flat list with aria-level; other sites nest <ul>s.
+      const level = (el: Element) => Number(el.getAttribute("aria-level")) || listDepth;
+      const mine = level(node);
+      let n = 1;
+      for (let s = node.previousElementSibling; s?.tagName === "LI" && level(s) >= mine; s = s.previousElementSibling) if (level(s) === mine) n += 1;
       // Docs turns "1. " and "- " at the start of a line into a real list as it is typed.
-      out += "  ".repeat(Math.max(0, listDepth - 1)) + (ordered ? `${n}. ` : "- ");
+      out += "  ".repeat(Math.max(0, mine - 1)) + (ordered ? `${n}. ` : "- ");
       afterMarker = true;
       found = true; // the plain-text paste drops the bullets, so use this one
     } else if (block) {
       startLine();
+      const align = style.textAlign === "center" ? "[center]" : style.textAlign === "right" ? "[right]" : "";
+      if (align && !keepSpace) {
+        out += align;
+        found = true;
+      }
       // An indented first line (Docs "text-indent") is what a Tab at the start of a paragraph looks like.
       if (!keepSpace && parseFloat(style.textIndent) > 0) {
         out += "\t";
@@ -201,7 +249,8 @@ const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;"
 
 /** Marked text to HTML for the page editor. Newlines stay as text; the editor shows them with pre-wrap. */
 export function markedToHtml(source: string): string {
-  const { plain, toggles } = parseFormatting(source, false);
+  // [center] and [page break] stay visible in the popup editor, so they can be seen and edited.
+  const { plain, toggles } = parseFormatting(source, false, true);
   const on: Record<FormatKind, boolean> = { bold: false, italic: false, underline: false };
   const open = () => KINDS.filter((k) => on[k]);
   let html = "";

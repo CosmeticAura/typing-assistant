@@ -458,7 +458,7 @@ async function runTyping(
     setStatus(true, statusForHarness(harness.id));
 
     // Markers like **bold** are pressed as shortcuts, not typed. Resume indexes count the typed text.
-    const { plain: text, toggles } = parseFormatting(normalizeResumeText(settings.text));
+    const { plain: text, toggles, blocks } = parseFormatting(normalizeResumeText(settings.text));
 
     if (!resume) {
       startIndex = Math.min(startIndex, text.length);
@@ -500,6 +500,9 @@ async function runTyping(
       const open = new Map<string, number>();
       for (const [i, kinds] of toggles) if (i < firstIndex) for (const k of kinds) open.set(k, (open.get(k) ?? 0) + 1);
       for (const [kind, n] of open) if (n % 2 === 1) await harness.format?.(kind as FormatKind);
+      // And the alignment of the paragraph it starts in (page breaks before it are already in the document).
+      const align = [...blocks].filter(([i]) => i < firstIndex).flatMap(([, k]) => k).filter((k) => k !== "pagebreak").at(-1);
+      if (align && align !== "left") await harness.block?.(align);
     }
     // Formatting toggles fire once per index, so retyping after Backspace doesn't flip them back.
     // shortcut: backspacing across a bold/italic boundary can leave the wrong style; track it per index if that matters.
@@ -565,6 +568,8 @@ async function runTyping(
       }
 
       if (index > formattedThrough) {
+        // Paragraph actions for every index since the last check: a pasted run of characters can skip some.
+        for (let k = formattedThrough + 1; k <= index; k += 1) for (const kind of blocks.get(k) ?? []) await harness.block?.(kind);
         for (const kind of toggles.get(index) ?? []) await harness.format?.(kind);
         formattedThrough = index;
       }

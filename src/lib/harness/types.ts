@@ -10,7 +10,7 @@
  *     [contenteditable], verified by reading the element's content.
  */
 
-import type { FormatKind } from "../formatting.ts";
+import type { BlockKind, FormatKind } from "../formatting.ts";
 
 export interface EditableTarget {
   doc: Document;
@@ -54,4 +54,6 @@ export interface Harness {
   delete(count: number): Promise<number>;
   /** Switch bold, italic or underline on or off at the caret. Optional: plain fields have no formatting. */
   format?(kind: FormatKind): Promise<void>;
+  /** Align the current paragraph or insert a page break. Optional: plain fields skip it. */
+  block?(kind: BlockKind): Promise<void>;
 }

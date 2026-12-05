@@ -16,7 +16,7 @@ import {
   waitForChange
 } from "../insertion.ts";
 import type { EditableTarget, Harness, HarnessDeps } from "./types.ts";
-import type { FormatKind } from "../formatting.ts";
+import type { BlockKind, FormatKind } from "../formatting.ts";
 
 type DefaultMethod = MutationMethod<EditableTarget>;
 
@@ -77,6 +77,14 @@ export class DefaultHarness implements Harness {
     const target = this.ensureTarget();
     // <textarea> and <input> hold plain text only, so formatting is skipped there.
     if (target.element.isContentEditable) target.doc.execCommand(kind);
+  }
+
+  async block(kind: BlockKind): Promise<void> {
+    const target = this.ensureTarget();
+    // A web text box has no pages, so a page break is just skipped.
+    if (target.element.isContentEditable && kind !== "pagebreak") {
+      target.doc.execCommand({ left: "justifyLeft", center: "justifyCenter", right: "justifyRight" }[kind]);
+    }
   }
 
   async insert(text: string): Promise<number> {
