@@ -6,7 +6,7 @@ A browser extension that types your text for you at a human pace. It works in Go
 
 ![Typing Assistant typing a note](docs/demo.gif)
 
-Watch the 50 second showcase: [typing-assistant-showcase.mp4](https://github.com/CosmeticAura/typing-assistant/raw/main/docs/typing-assistant-showcase.mp4)
+Watch the 30 second ad (sound on): [typing-assistant-showcase.mp4](https://github.com/CosmeticAura/typing-assistant/raw/main/docs/typing-assistant-showcase.mp4)
 
 ## What it does
 
