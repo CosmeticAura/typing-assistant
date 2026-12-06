@@ -4,7 +4,9 @@ Made by Hector Gaffinel.
 
 A browser extension that types your text for you at a human pace. It works in Google Docs, Word Online and any normal text box, with natural speed changes, small typos it fixes, and short breaks.
 
-![Typing Assistant logo](brand/logo.png)
+![Typing Assistant typing a note](docs/demo.gif)
+
+Watch the 50 second showcase: [typing-assistant-showcase.mp4](https://github.com/CosmeticAura/typing-assistant/raw/main/docs/typing-assistant-showcase.mp4)
 
 ## What it does
 
