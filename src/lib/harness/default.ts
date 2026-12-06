@@ -83,7 +83,10 @@ export class DefaultHarness implements Harness {
     const target = this.ensureTarget();
     // A web text box has no pages, so a page break is just skipped.
     if (target.element.isContentEditable && kind !== "pagebreak") {
+      // Aligning drops a pending "bold off" (or on) at the caret in Chrome, so put the caret's style back after.
+      const styles = (["bold", "italic", "underline"] as const).map((k) => [k, target.doc.queryCommandState(k)] as const);
       target.doc.execCommand({ left: "justifyLeft", center: "justifyCenter", right: "justifyRight" }[kind]);
+      for (const [k, was] of styles) if (target.doc.queryCommandState(k) !== was) target.doc.execCommand(k);
     }
   }
 
