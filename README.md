@@ -21,14 +21,14 @@ Watch the 30 second ad (sound on): [typing-assistant-showcase.mp4](https://githu
 
 ## Install
 
-Get the latest version from the [Releases page](https://github.com/CosmeticAura/typing-assistant/releases/latest). It has install steps for Firefox, Zen and Chrome. You can also build it yourself (below).
+Get the latest version from the [Releases page](https://github.com/CosmeticAura/typing-assistant/releases/latest). It has install steps for Chrome and Firefox. You can also build it yourself (below).
 
 Chrome, Edge, Brave or Arc:
 1. Unzip `build/chrome-mv3-prod.zip`.
 2. Open `chrome://extensions` and turn on Developer mode.
 3. Click Load unpacked and pick the unzipped folder.
 
-Firefox or Zen:
+Firefox:
 1. Open `about:debugging#/runtime/this-firefox`.
 2. Click Load Temporary Add-on and pick `build/firefox-mv3-prod.zip` (or `manifest.json` inside the built folder).
 3. Firefox removes temporary add-ons when it closes, so load it again after a restart.
