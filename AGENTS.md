@@ -26,7 +26,7 @@ Unit tests are plain `node --test` on `.ts` files (Node 23+ strips the types). T
 | `src/lib/insertion.ts` | Shared "try each input method until one provably lands" logic. Pure, unit tested. |
 | `src/background.ts` | Service worker. Remembers which frame of a tab the user clicked (in `chrome.storage.session`, because the worker is shut down when idle) and runs the keybinds with the popup closed. |
 | `src/popup/index.tsx`, `popup.css` | The popup: Docs-like text editor, sliders, Bot/Override switch, Start from, buttons. Light theme only. |
-| `src/lib/formatting.ts` | `**bold**`, `*italic*`, `__underline__` markers: parsing, paste HTML to markers, markers to editor HTML. |
+| `src/lib/formatting.ts` | `**bold**`, `*italic*`, `__underline__`, `{color:#rrggbb}`/`{highlight:#rrggbb}` markers (snapped to the Docs palette): parsing, paste HTML to markers, markers to editor HTML. |
 | `src/lib/resume.ts`, `typos.ts`, `hotkey.ts`, `frame-select.ts` | Small pure helpers, each with a test in `tests/`. |
 | `src/types.ts` | Message types between popup, worker and content script, and `DEFAULT_SETTINGS`. |
 

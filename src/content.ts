@@ -16,7 +16,7 @@ import {
 } from "./types";
 import { VERSION } from "~/lib/version";
 import { endsWithTypedText, isResumeTextCompatible, normalizeResumeText, settingsForResume } from "~/lib/resume";
-import { parseFormatting, type FormatKind } from "~/lib/formatting";
+import { parseFormatting, type ColorKind, type FormatKind } from "~/lib/formatting";
 import { getNearbyTypo } from "~/lib/typos";
 import { selectHarness } from "~/lib/harness/registry";
 import { readEditableContent } from "~/lib/harness/default";
@@ -458,7 +458,7 @@ async function runTyping(
     setStatus(true, statusForHarness(harness.id));
 
     // Markers like **bold** are pressed as shortcuts, not typed. Resume indexes count the typed text.
-    const { plain: text, toggles, blocks } = parseFormatting(normalizeResumeText(settings.text));
+    const { plain: text, toggles, blocks, colors } = parseFormatting(normalizeResumeText(settings.text));
 
     if (!resume) {
       startIndex = Math.min(startIndex, text.length);
@@ -504,6 +504,22 @@ async function runTyping(
       const align = [...blocks].filter(([i]) => i < firstIndex).flatMap(([, k]) => k).filter((k) => k !== "pagebreak").at(-1);
       if (align && align !== "left") await harness.block?.(align);
     }
+    // Colors are set, not toggled: apply the latest change per kind, and only when it differs from what the caret has.
+    // Like the B/I/U toggles, this assumes the caret starts in default black with no highlight.
+    const caretColor: Record<ColorKind, string | null> = { color: null, highlight: null };
+    const applyColors = async (from: number, to: number) => {
+      const want = { ...caretColor };
+      for (let k = from; k <= to; k += 1) for (const c of colors.get(k) ?? []) want[c.kind] = c.value;
+      for (const kind of ["color", "highlight"] as const) {
+        if (want[kind] === caretColor[kind]) continue;
+        await harness.color?.(kind, want[kind]);
+        caretColor[kind] = want[kind];
+      }
+    };
+    if (resume) {
+      // Resume continues at the caret, which still has the colors of where the run stopped.
+      for (let k = 0; k < firstIndex; k += 1) for (const c of colors.get(k) ?? []) caretColor[c.kind] = c.value;
+    } else if (firstIndex > 0) await applyColors(0, firstIndex - 1);
     // Formatting toggles fire once per index, so retyping after Backspace doesn't flip them back.
     // shortcut: backspacing across a bold/italic boundary can leave the wrong style; track it per index if that matters.
     let formattedThrough = firstIndex - 1;
@@ -571,6 +587,7 @@ async function runTyping(
         // Paragraph actions for every index since the last check: a pasted run of characters can skip some.
         for (let k = formattedThrough + 1; k <= index; k += 1) for (const kind of blocks.get(k) ?? []) await harness.block?.(kind);
         for (const kind of toggles.get(index) ?? []) await harness.format?.(kind);
+        await applyColors(formattedThrough + 1, index);
         formattedThrough = index;
       }
 
@@ -623,6 +640,7 @@ async function runTyping(
 
     if (!run.cancelled && activeRun === run) {
       for (const kind of toggles.get(text.length) ?? []) await harness.format?.(kind);
+      await applyColors(formattedThrough + 1, text.length);
       activeRun = null;
       releaseWakeLock();
       // Completion means nothing is left to continue — drop any stale point.

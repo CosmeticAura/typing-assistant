@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseFormatting } from "../src/lib/formatting.ts";
+import { markedToHtml, nearestPreset, parseCssColor, parseFormatting, presetFor } from "../src/lib/formatting.ts";
 
 const at = (src: string) => {
   const { plain, toggles } = parseFormatting(src);
@@ -48,4 +48,42 @@ test("[page break] on its own line becomes a page break and is not typed", () =>
 
 test("line tags in the middle of a line are typed as text", () => {
   assert.equal(parseFormatting("see [center] here").plain, "see [center] here");
+});
+
+test("color and highlight markers become color changes and are not typed", () => {
+  const { plain, colors } = parseFormatting("a {color:#FF0000}red{/color} and {highlight:#ffff00}hi{/highlight}");
+  assert.equal(plain, "a red and hi");
+  assert.deepEqual(Object.fromEntries(colors), {
+    1: [{ kind: "color", value: "#ff0000" }],
+    5: [{ kind: "color", value: null }],
+    9: [{ kind: "highlight", value: "#ffff00" }],
+    12: [{ kind: "highlight", value: null }]
+  });
+});
+
+test("an unclosed color is reset at the end, and a bad marker is typed as text", () => {
+  const { plain, colors } = parseFormatting("{color:#00ff00}go {color:red}");
+  assert.equal(plain, "go {color:red}");
+  assert.deepEqual(colors.get(plain.length), [{ kind: "color", value: null }]);
+});
+
+test("pasted colors snap to the Docs palette, and default-looking ones are dropped", () => {
+  assert.deepEqual(parseCssColor("rgb(255, 0, 0)"), [255, 0, 0]);
+  assert.deepEqual(parseCssColor("#abc"), [0xaa, 0xbb, 0xcc]);
+  assert.equal(parseCssColor("transparent"), null);
+  assert.equal(parseCssColor("rgba(0, 0, 0, 0)"), null);
+  assert.equal(nearestPreset([250, 5, 5]), "#ff0000");
+  assert.equal(presetFor("color", "#000000"), null);
+  assert.equal(presetFor("color", "rgb(51, 51, 51)"), null);
+  assert.equal(presetFor("color", "#ffffff"), null);
+  assert.equal(presetFor("color", "#1a73e8"), nearestPreset([0x1a, 0x73, 0xe8]));
+  assert.equal(presetFor("highlight", "#ffffff"), null);
+  assert.equal(presetFor("highlight", "#fff2cc"), "#fff2cc");
+});
+
+test("colors show in the editor as spans that nest with bold", () => {
+  assert.equal(
+    markedToHtml("**a{color:#ff0000}b**c{/color}"),
+    '<b>a</b><b><span style="color:#ff0000">b</span></b><span style="color:#ff0000">c</span>'
+  );
 });

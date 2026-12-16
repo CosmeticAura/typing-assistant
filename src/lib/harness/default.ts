@@ -16,7 +16,7 @@ import {
   waitForChange
 } from "../insertion.ts";
 import type { EditableTarget, Harness, HarnessDeps } from "./types.ts";
-import type { BlockKind, FormatKind } from "../formatting.ts";
+import type { BlockKind, ColorKind, FormatKind } from "../formatting.ts";
 
 type DefaultMethod = MutationMethod<EditableTarget>;
 
@@ -49,6 +49,15 @@ const DELETE_METHODS: DefaultMethod[] = [
   { label: "execCommand-delete", apply: (t) => void tryExec(t.doc, "delete") }
 ];
 
+/** The first non-transparent background at or above el, or white. */
+function backgroundOf(el: HTMLElement | null): string {
+  for (; el; el = el.parentElement) {
+    const bg = getComputedStyle(el).backgroundColor;
+    if (bg && !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(bg)) return bg;
+  }
+  return "#ffffff";
+}
+
 export class DefaultHarness implements Harness {
   readonly id = "default";
   private textMethod?: DefaultMethod;
@@ -77,6 +86,19 @@ export class DefaultHarness implements Harness {
     const target = this.ensureTarget();
     // <textarea> and <input> hold plain text only, so formatting is skipped there.
     if (target.element.isContentEditable) target.doc.execCommand(kind);
+  }
+
+  async color(kind: ColorKind, value: string | null): Promise<void> {
+    const target = this.ensureTarget();
+    if (!target.element.isContentEditable) return;
+    // Like aligning, a color command can drop the caret's pending bold/italic/underline, so put it back after.
+    const styles = (["bold", "italic", "underline"] as const).map((k) => [k, target.doc.queryCommandState(k)] as const);
+    target.doc.execCommand("styleWithCSS", false, "true");
+    // "Off" is the box's own text color or background: a transparent highlight inside a yellow one still shows yellow.
+    const fallback = kind === "color" ? getComputedStyle(target.element).color : backgroundOf(target.element);
+    target.doc.execCommand(kind === "color" ? "foreColor" : "hiliteColor", false, value ?? fallback);
+    target.doc.execCommand("styleWithCSS", false, "false");
+    for (const [k, was] of styles) if (target.doc.queryCommandState(k) !== was) target.doc.execCommand(k);
   }
 
   async block(kind: BlockKind): Promise<void> {

@@ -10,7 +10,7 @@ import {
 } from "~/types";
 import "./popup.css";
 import { VERSION_TAG } from "~/lib/version";
-import { editorToMarked, htmlToMarked, markedToHtml, parseFormatting, type FormatKind } from "~/lib/formatting";
+import { DOCS_PALETTE, editorToMarked, htmlToMarked, markedToHtml, parseFormatting, type ColorKind, type FormatKind } from "~/lib/formatting";
 import {
   DEFAULT_HOTKEY,
   DEFAULT_OVERRIDE_HOTKEY,
@@ -28,6 +28,11 @@ document.body.dataset.theme = "light";
 
 const FORMAT_KEYS: Record<string, FormatKind> = { b: "bold", i: "italic", u: "underline" };
 const FORMATS = ["bold", "italic", "underline"] as const;
+// Docs' names for its palette, so screen readers and tooltips say "light red 2", not a hex code.
+const HUES = ["red berry", "red", "orange", "yellow", "green", "cyan", "cornflower blue", "blue", "purple", "magenta"];
+const GRAYS = ["black", "dark gray 4", "dark gray 3", "dark gray 2", "dark gray 1", "gray", "light gray 1", "light gray 2", "light gray 3", "white"];
+const SHADES = ["", "", "light 3", "light 2", "light 1", "dark 1", "dark 2", "dark 3"];
+const colorName = (row: number, col: number) => (row === 0 ? GRAYS[col] : row === 1 ? HUES[col] : `${SHADES[row].replace(/ \d/, "")} ${HUES[col]} ${SHADES[row].slice(-1)}`);
 const MOD = /Mac/i.test(navigator.platform) ? "Cmd" : "Ctrl";
 
 type StatusState = "idle" | "running" | "error" | "done";
@@ -239,6 +244,9 @@ export default function Popup() {
   const [optionsOpen, setOptionsOpen] = useState(() => localStorage.getItem("optionsOpen") !== "0");
   useEffect(() => localStorage.setItem("optionsOpen", optionsOpen ? "1" : "0"), [optionsOpen]);
   const [active, setActive] = useState<Record<FormatKind, boolean>>({ bold: false, italic: false, underline: false });
+  // Which color menu is open, and the last color picked in each (the bar under the button, like Docs).
+  const [palette, setPalette] = useState<ColorKind | null>(null);
+  const [lastColor, setLastColor] = useState<Record<ColorKind, string>>({ color: "#000000", highlight: "#ffff00" });
   // Pasted text arrives all at once, so the sliders glide to it. Typed text snaps.
   const pasted = useRef(false);
   const [glide, setGlide] = useState(false);
@@ -557,6 +565,26 @@ export default function Popup() {
     updateText(text);
   };
 
+  // Close an open color menu on a click anywhere else.
+  useEffect(() => {
+    if (!palette) return;
+    const close = (e: MouseEvent) => {
+      if (!(e.target as Element).closest?.(".color-tool")) setPalette(null);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [palette]);
+
+  const applyColor = (kind: ColorKind, hex: string | null) => {
+    editor.current?.focus();
+    document.execCommand("styleWithCSS", false, "true");
+    document.execCommand(kind === "color" ? "foreColor" : "hiliteColor", false, hex ?? (kind === "color" ? "#000000" : "transparent"));
+    document.execCommand("styleWithCSS", false, "false");
+    if (hex) setLastColor((c) => ({ ...c, [kind]: hex }));
+    setPalette(null);
+    emitEditor();
+  };
+
   const applyFormat = (kind: FormatKind) => {
     editor.current?.focus();
     document.execCommand(kind);
@@ -601,6 +629,47 @@ export default function Popup() {
                 >
                   {kind[0].toUpperCase()}
                 </button>
+              ))}
+              <span className="doc-sep" aria-hidden="true" />
+              {(["color", "highlight"] as const).map((kind) => (
+                <div key={kind} className="color-tool" onKeyDown={(e) => e.key === "Escape" && setPalette(null)}>
+                  <button
+                    type="button"
+                    className={`fmt-btn fmt-btn--${kind}`}
+                    aria-label={kind === "color" ? "Text color" : "Highlight color"}
+                    title={kind === "color" ? "Text color" : "Highlight color"}
+                    aria-haspopup="true"
+                    aria-expanded={palette === kind}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setPalette(palette === kind ? null : kind)}
+                  >
+                    <span className="color-glyph" aria-hidden="true">{kind === "color" ? "A" : "\u270e"}</span>
+                    <span className="color-bar" aria-hidden="true" style={{ background: lastColor[kind] }} />
+                  </button>
+                  {palette === kind && (
+                    <div className="color-menu" role="group" aria-label={kind === "color" ? "Text colors" : "Highlight colors"}>
+                      <button type="button" className="color-reset" onMouseDown={(e) => e.preventDefault()} onClick={() => applyColor(kind, null)}>
+                        {kind === "color" ? "Reset" : "None"}
+                      </button>
+                      <div className="color-grid">
+                        {DOCS_PALETTE.map((row, r) =>
+                          row.map((hex, c) => (
+                            <button
+                              key={hex}
+                              type="button"
+                              className={`color-swatch${r === 1 ? " color-swatch--gap" : ""}`}
+                              style={{ background: hex }}
+                              aria-label={colorName(r, c)}
+                              title={colorName(r, c)}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => applyColor(kind, hex)}
+                            />
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
               ))}
             </div>
             <div className="doc-canvas" onMouseDown={(e) => {

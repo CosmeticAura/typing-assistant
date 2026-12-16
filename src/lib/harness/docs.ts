@@ -23,7 +23,7 @@ import {
   waitForChange
 } from "../insertion.ts";
 import type { EditableTarget, Harness, HarnessDeps } from "./types.ts";
-import type { BlockKind, FormatKind } from "../formatting.ts";
+import { parseCssColor, type BlockKind, type ColorKind, type FormatKind } from "../formatting.ts";
 
 type DocsMethod = MutationMethod<EditableTarget>;
 
@@ -297,6 +297,34 @@ export class DocsHarness implements Harness {
     else this.shortcut(kind === "left" ? "l" : kind === "center" ? "e" : "r", true);
   }
 
+  /**
+   * Docs has no shortcut for colors, so this opens the toolbar's Text color or Highlight color menu and clicks the swatch.
+   * shortcut: unverified like format(), and tied to Docs' toolbar ids and palette classes; if Google renames them, colors are skipped.
+   */
+  async color(kind: ColorKind, value: string | null): Promise<void> {
+    const button = document.getElementById(kind === "color" ? "textColorButton" : "bgColorButton");
+    if (!button) return;
+    pressMouse(button);
+    await pause(200);
+    const menu = [...document.querySelectorAll<HTMLElement>(".goog-menu")].find(
+      (m) => m.offsetParent !== null && getComputedStyle(m).visibility !== "hidden" && m.querySelector('[class*="colorswatch"]')
+    );
+    let pick: HTMLElement | undefined;
+    if (menu && value === null && kind === "highlight") {
+      // The highlight menu's "None" sits above the palette.
+      pick = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"], [class*="menuitem"], [class*="none"]')].find((el) => /^none$/i.test(el.textContent?.trim() ?? ""));
+    } else if (menu) {
+      const want = parseCssColor(value ?? "#000000")!.join(",");
+      pick = [...menu.querySelectorAll<HTMLElement>('[class*="colorswatch"]')].find(
+        (el) => parseCssColor(getComputedStyle(el).backgroundColor)?.join(",") === want
+      );
+    }
+    if (pick) pressMouse(pick);
+    else if (menu) document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true }));
+    await pause(120);
+    this.requireTarget("The Google Docs cursor was lost. Click back into the document and retry.");
+  }
+
   /** Cmd (Mac) or Ctrl plus a key, optionally with Shift. */
   private shortcut(key: string, shiftKey = false) {
     const target = this.requireTarget("The Google Docs cursor was lost. Click back into the document and retry.");
@@ -372,6 +400,15 @@ async function attemptMutation(method: DocsMethod, target: EditableTarget, text:
 
   return didCaretAdvance(before);
 }
+
+/** A full mouse press, which is what Docs' toolbar buttons and palette cells listen for. */
+function pressMouse(el: HTMLElement) {
+  const r = el.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 };
+  for (const type of ["mouseover", "mousedown", "mouseup", "click"]) el.dispatchEvent(new MouseEvent(type, at));
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function findDocsTarget(): EditableTarget | null {
   const doc = getDocsIframeDocument();

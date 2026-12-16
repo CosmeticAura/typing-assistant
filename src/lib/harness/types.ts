@@ -10,7 +10,7 @@
  *     [contenteditable], verified by reading the element's content.
  */
 
-import type { BlockKind, FormatKind } from "../formatting.ts";
+import type { BlockKind, ColorKind, FormatKind } from "../formatting.ts";
 
 export interface EditableTarget {
   doc: Document;
@@ -56,4 +56,6 @@ export interface Harness {
   format?(kind: FormatKind): Promise<void>;
   /** Align the current paragraph or insert a page break. Optional: plain fields skip it. */
   block?(kind: BlockKind): Promise<void>;
+  /** Set the text color or highlight at the caret to a #rrggbb Docs preset, or back to default (null). Optional: plain fields skip it. */
+  color?(kind: ColorKind, value: string | null): Promise<void>;
 }
